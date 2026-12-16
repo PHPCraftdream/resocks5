@@ -525,9 +525,9 @@ async fn strict_on_keeps_bracketed_ipv6_target() {
     .expect("bounded strict_on_keeps_bracketed_ipv6_target");
 }
 
-/// Case C: without anonymous access, a strict request without credentials gets 407.
+/// Case C: without anonymous access, a strict request without credentials gets 403.
 #[tokio::test]
-async fn strict_on_still_answers_407_when_anonymous_is_not_allowed() {
+async fn strict_on_still_answers_403_when_anonymous_is_not_allowed() {
     timeout(Duration::from_secs(10), async {
         let frame = http_req(
             "CONNECT h:443 HTTP/1.1",
@@ -545,11 +545,11 @@ async fn strict_on_still_answers_407_when_anonymous_is_not_allowed() {
         let mut response = Vec::new();
         peer.read_to_end(&mut response).await.unwrap();
         assert!(matches!(result, Err(ServerError::Authentication(_))));
-        // No scheme is enabled on this server: the bare closing 407.
-        assert_eq!(response, EXPECT_HTTP_407_BARE_CLOSE);
+        // No scheme is enabled on this server: a closing 403.
+        assert_eq!(response, EXPECT_HTTP_403);
     })
     .await
-    .expect("bounded strict_on_still_answers_407_when_anonymous_is_not_allowed");
+    .expect("bounded strict_on_still_answers_403_when_anonymous_is_not_allowed");
 }
 
 /// Case D: with strict off (the default) the lenient behaviours stay pinned.
@@ -613,7 +613,7 @@ async fn strict_off_default_keeps_lenient_behaviour() {
         }
 
         // Duplicate Proxy-Authorization headers: any Proxy-Authorization is a
-        // 407 (never authenticated) in lenient mode too.
+        // 403 (never authenticated) in lenient mode too.
         let first = "Proxy-Authorization: Basic dXNlcjE6cGFzczE=";
         let second = "Proxy-Authorization: Basic dXNlcjI6cGFzczI=";
         let frame = http_req("CONNECT h:1 HTTP/1.1", &[first, second], b"");
@@ -624,7 +624,7 @@ async fn strict_off_default_keeps_lenient_behaviour() {
         let mut response = Vec::new();
         peer.read_to_end(&mut response).await.unwrap();
         assert!(matches!(result, Err(ServerError::Authentication(_))));
-        assert_eq!(response, EXPECT_HTTP_407_BARE_CLOSE);
+        assert_eq!(response, EXPECT_HTTP_403);
     })
     .await
     .expect("bounded strict_off_default_keeps_lenient_behaviour");

@@ -393,6 +393,20 @@ Content-Length: 0\r\n\r\n";
         .expect("bounded secure-only server");
     }
 
+    #[tokio::test]
+    async fn basic_keeps_pipelined_bytes_and_colons_in_password() {
+        let store = Store::enrolled("alice", "p:w");
+        let methods = AuthMethods::cleartext_only(store.as_ref());
+        let (mut peer, mut stream) = tokio::io::duplex(1024);
+        peer.write_all(b"CONNECT example.test:443 HTTP/1.1\r\nProxy-Authorization: Basic YWxpY2U6cDp3\r\n\r\n\x16\x03\x01").await.unwrap();
+        let req = accept_with(&mut stream, &ServerOptions::new(deadline()), &methods)
+            .await
+            .unwrap();
+        assert_eq!(req.username(), Some("alice"));
+        assert_eq!(req.auth_method(), AuthMethod::Cleartext);
+        assert_eq!(req.pipeline(), b"\x16\x03\x01");
+    }
+
     /// A standard HTTP client is challenged with a keep-alive 407 listing
     /// every enabled scheme, and its Basic retry on the SAME connection
     /// tunnels. Mutation: answering the probe with `Connection: close`
@@ -598,8 +612,8 @@ Content-Length: 0\r\n\r\n";
 
     /// The feature-less `accept` entry point with the defaults leaves a
     /// standard client NO method: the greeting answers `[5, 255]` and a bare
-    /// HTTP CONNECT gets a bare closing 407 (no scheme advertised).
-    /// Mutation: advertising a scheme in that 407 would send clients into an
+    /// HTTP CONNECT gets a closing 403 (no scheme advertised).
+    /// Mutation: advertising a scheme in that response would send clients into an
     /// authentication path this entry point cannot serve.
     #[tokio::test]
     async fn anonymous_disabled_server_leaves_a_standard_client_no_method() {
@@ -626,7 +640,7 @@ Content-Length: 0\r\n\r\n";
             assert!(is_authentication(&result.unwrap_err()));
             assert_eq!(
                 written,
-                &b"HTTP/1.1 407 Proxy Authentication Required\r\n\
+                &b"HTTP/1.1 403 Forbidden\r\n\
                    Connection: close\r\n\
                    Content-Length: 0\r\n\r\n"[..]
             );

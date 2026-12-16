@@ -110,7 +110,8 @@ where
 ///   one message per round over `407` rounds and its last token rides on the
 ///   `200`; `Basic` is verified against the same store. After `MAX_ROUNDS`,
 ///   an unsupported scheme or a failed check the answer is a `407` with
-///   `Connection: close`.
+///   `Connection: close`. With no scheme enabled, an authentication refusal
+///   is `403` instead. A non-UTF-8 authorization header gets `400`.
 ///
 /// `request.auth_method()` tells which method ran; `username()` is the user
 /// (`None` only for anonymous admission). No DNS, egress or final success

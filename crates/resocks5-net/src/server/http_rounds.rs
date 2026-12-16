@@ -119,6 +119,10 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
     T: SecretStore,
 {
+    // Without an applicable challenge a 407 would violate RFC 9110 §15.5.8.
+    if methods.decoy.is_none() && !options.cleartext {
+        return super::http_anonymous(stream, first, options).await;
+    }
     let mut request = read_http_request(stream, vec![first], options).await?;
     let mut rounds = 1usize;
     loop {
@@ -149,13 +153,12 @@ where
                 rounds += 1;
             }
             Some(value) => {
-                let value = value.to_owned();
-                let (scheme, _) = split_credentials(&value);
+                let (scheme, _) = split_credentials(value);
                 if scheme.eq_ignore_ascii_case(SECURE) && methods.decoy.is_some() {
                     return secure_rounds(stream, request, options, methods).await;
                 }
                 if scheme.eq_ignore_ascii_case(BASIC) && options.cleartext {
-                    return basic(stream, request, &value, options, methods).await;
+                    return basic(stream, request, options, methods).await;
                 }
                 let message = if scheme.eq_ignore_ascii_case(BASIC) {
                     "clear-text credentials (HTTP Basic) are not accepted"
@@ -234,7 +237,6 @@ where
 async fn basic<S, T>(
     stream: &mut S,
     request: HttpRequest,
-    value: &str,
     options: &ServerOptions,
     methods: &AuthMethods<'_, T>,
 ) -> Result<IncomingRequest, ServerError>
@@ -243,7 +245,7 @@ where
     T: SecretStore,
 {
     let store = methods.store;
-    let (user, password) = match parse_basic(value) {
+    let (user, password) = match parse_basic(request.authorization.as_deref().unwrap_or_default()) {
         Ok(pair) => pair,
         Err(message) => return refuse(stream, methods, options, message).await,
     };

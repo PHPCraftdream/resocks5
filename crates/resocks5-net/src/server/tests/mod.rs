@@ -12,11 +12,6 @@ const EXPECT_HTTP_400: &[u8] =
     b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 const EXPECT_HTTP_403: &[u8] =
     b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
-// Wire oracles for the feature-less `accept`, which has no authentication
-// scheme enabled: every refusal is the bare closing 407 (independent bytes,
-// never derived from production encoders).
-const EXPECT_HTTP_407_BARE_CLOSE: &[u8] =
-    b"HTTP/1.1 407 Proxy Authentication Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 // Keep-alive challenge with secure auth AND clear text enabled (`accept_with`).
 #[cfg(feature = "secure-auth")]
 const EXPECT_HTTP_407_CHALLENGE: &[u8] = b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Resocks5-Secure\r\nProxy-Authenticate: Basic realm=\"resocks5\"\r\nContent-Length: 0\r\n\r\n";

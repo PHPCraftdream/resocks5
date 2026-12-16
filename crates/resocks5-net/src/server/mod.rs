@@ -341,7 +341,7 @@ impl From<io::Error> for ServerError {
 /// `0x05` selects SOCKS5; an ASCII letter selects HTTP; other bytes fail.
 /// This entry point serves anonymous clients only, and only when `options`
 /// allow them: the SOCKS5 greeting answers method 0x00 and nothing else, and
-/// a request carrying `Proxy-Authorization` is answered with a bare `407`
+/// a request carrying `Proxy-Authorization` is answered with `403`
 /// (`Connection: close`) — no scheme is enabled here. Users authenticate
 /// through `accept_with`/`accept_secure` (feature `secure-auth`), which run
 /// the full negotiation. No DNS, egress, final success reply, or application
@@ -436,7 +436,7 @@ where
     if request.authorization.is_some() {
         return http_fail(
             stream,
-            407,
+            403,
             ServerError::Authentication(
                 "credentials are not accepted: no authentication scheme is enabled on this server"
                     .into(),
@@ -447,7 +447,7 @@ where
     if !options.anonymous {
         return http_fail(
             stream,
-            407,
+            403,
             ServerError::Authentication(
                 "anonymous HTTP CONNECT not allowed (allow_anonymous=false)".into(),
             ),
@@ -715,8 +715,8 @@ where
         let Ok(value) = std::str::from_utf8(value.trim_ascii()) else {
             return http_fail(
                 stream,
-                407,
-                ServerError::Authentication("Proxy-Authorization header is not valid UTF-8".into()),
+                400,
+                ServerError::Protocol("Proxy-Authorization header is not valid UTF-8".into()),
             )
             .await;
         };

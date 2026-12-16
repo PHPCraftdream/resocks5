@@ -432,3 +432,29 @@ async fn cleartext_only_http_names_basic_only() {
     assert!(matches!(result, Err(ServerError::Authentication(_))));
     assert_eq!(written, [BASIC_ONLY_CHALLENGE, BASIC_ONLY_CLOSE].concat());
 }
+
+#[tokio::test]
+async fn disabled_basic_without_a_secure_method_never_sends_an_empty_challenge() {
+    for anonymous in [false, true] {
+        let opts = options(soon(), anonymous, false);
+        let (result, written) = serve_cleartext_only(BARE_REQUEST, &opts).await;
+        if anonymous {
+            assert_eq!(result.unwrap().auth_method(), AuthMethod::Anonymous);
+            assert!(written.is_empty());
+        } else {
+            assert!(matches!(result, Err(ServerError::Authentication(_))));
+            assert_eq!(written, EXPECT_HTTP_403);
+        }
+        let (result, written) =
+            serve_cleartext_only(&request_with("Basic YWxpY2U6cHc="), &opts).await;
+        assert!(matches!(result, Err(ServerError::Authentication(_))));
+        assert_eq!(written, EXPECT_HTTP_403);
+        let (result, written) = serve_cleartext_only(
+            b"CONNECT h:1 HTTP/1.1\r\nProxy-Authorization: \xff\r\n\r\n",
+            &opts,
+        )
+        .await;
+        assert!(matches!(result, Err(ServerError::Protocol(_))));
+        assert_eq!(written, EXPECT_HTTP_400);
+    }
+}

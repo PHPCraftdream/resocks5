@@ -60,8 +60,8 @@ async fn authentication_policy_matrix_never_selects_a_password_method() {
                 assert!(reply.is_empty());
                 assert_eq!(result.unwrap().username(), None);
             } else {
-                // No scheme is enabled on this server: the bare closing 407.
-                assert_eq!(reply, EXPECT_HTTP_407_BARE_CLOSE);
+                // No scheme is enabled on this server: a closing 403.
+                assert_eq!(reply, EXPECT_HTTP_403);
             }
         }
         // A client offering "none" and "username/password": only "none" is
@@ -83,13 +83,13 @@ async fn authentication_policy_matrix_never_selects_a_password_method() {
     }
 }
 
-/// Every `Proxy-Authorization` shape is a bare closing 407 (no scheme is
+/// Every `Proxy-Authorization` shape is a closing 403 (no scheme is
 /// enabled on this server) and never authenticates, and the submitted token
 /// never appears in the error text.
 /// Mutation: parsing any scheme (Basic, Bearer, padding-tolerant base64, a TAB
 /// separator) would accept a row here or echo its token.
 #[tokio::test]
-async fn every_proxy_authorization_shape_is_a_407_without_echo() {
+async fn every_proxy_authorization_shape_is_a_403_without_echo() {
     timeout(Duration::from_secs(10), async {
         for value in [
             "Basic dTpwOm0=",
@@ -109,14 +109,14 @@ async fn every_proxy_authorization_shape_is_a_407_without_echo() {
                 let text = error.to_string();
                 assert!(!text.contains("private-token"), "{value}");
                 assert!(!text.contains("dTpw"), "{value}");
-                assert_eq!(reply, EXPECT_HTTP_407_BARE_CLOSE, "{value}");
+                assert_eq!(reply, EXPECT_HTTP_403, "{value}");
             }
         }
         // The first header wins and a padded header name is still the header.
         let bytes = b"CONNECT h:443 HTTP/anything\r\n Proxy-Authorization : Basic dTpwOm0=\r\nProxy-Authorization: Bearer ignored\r\n\r\n";
         let (result, reply) = parse(bytes, true, true).await;
         assert!(matches!(result, Err(ServerError::Authentication(_))));
-        assert_eq!(reply, EXPECT_HTTP_407_BARE_CLOSE);
+        assert_eq!(reply, EXPECT_HTTP_403);
     })
     .await
     .expect("bounded proxy-authorization rows");
@@ -245,19 +245,11 @@ async fn delimiter_limit_and_unused_obs_text_are_preserved() {
     let (result, reply) = parse(&bytes, true, false).await;
     assert!(matches!(result, Err(ServerError::HeaderTooLarge)));
     assert_eq!(reply, EXPECT_HTTP_431);
-    for (bytes, status) in [
-        (
-            b"CONNECT h:1 HTTP/x\r\nProxy-Authorization: Basic \xff\r\n\r\n".as_slice(),
-            407,
-        ),
-        (b"CONNECT \xff:1 HTTP/x\r\n\r\n".as_slice(), 400),
+    for bytes in [
+        b"CONNECT h:1 HTTP/x\r\nProxy-Authorization: Basic \xff\r\n\r\n".as_slice(),
+        b"CONNECT \xff:1 HTTP/x\r\n\r\n".as_slice(),
     ] {
-        let expected = match status {
-            400 => EXPECT_HTTP_400,
-            407 => EXPECT_HTTP_407_BARE_CLOSE,
-            _ => panic!("unexpected test status"),
-        };
-        assert_eq!(parse(bytes, true, true).await.1, expected);
+        assert_eq!(parse(bytes, true, true).await.1, EXPECT_HTTP_400);
     }
 }
 

@@ -407,7 +407,7 @@ async fn http_negotiation_matrix() {
         }
     }
     // secure_only challenges without naming Basic; the feature-less `accept`
-    // answers every request with the bare closing 407.
+    // answers every request with a closing 403.
     let opts = options(soon(), false, false).secure_only();
     let (result, written) = serve(BARE_REQUEST, &opts, &store).await;
     assert_eq!(written, EXPECT_HTTP_407_SECURE_ONLY);
@@ -419,7 +419,7 @@ async fn http_negotiation_matrix() {
     drop(server);
     let mut written = Vec::new();
     peer.read_to_end(&mut written).await.unwrap();
-    assert_eq!(written, EXPECT_HTTP_407_BARE_CLOSE);
+    assert_eq!(written, EXPECT_HTTP_403);
     assert!(matches!(result, Err(ServerError::Authentication(_))));
     // A disabled clear-text scheme never claims an Init user.
     let init = Store::init("user");

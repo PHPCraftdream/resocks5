@@ -28,37 +28,37 @@ async fn buffered_http_failure_paths_are_visible_before_drop() {
                 true,
                 EXPECT_HTTP_400,
             ),
-            // No scheme is enabled on this server: any credentials are a bare
-            // closing 407, anonymous refusal included.
+            // No scheme is enabled on this server: credentials or denied anonymous
+            // access get 403; malformed header bytes get 400.
             (
                 b"CONNECT h:1 HTTP/x\r\nProxy-Authorization: \xff\r\n\r\n".as_slice(),
                 true,
-                EXPECT_HTTP_407_BARE_CLOSE,
+                EXPECT_HTTP_400,
             ),
             (
                 b"CONNECT h:1 HTTP/x\r\nProxy-Authorization: Bearer token\r\n\r\n".as_slice(),
                 true,
-                EXPECT_HTTP_407_BARE_CLOSE,
+                EXPECT_HTTP_403,
             ),
             (
                 b"CONNECT h:1 HTTP/x\r\nProxy-Authorization: Basic !!!\r\n\r\n".as_slice(),
                 true,
-                EXPECT_HTTP_407_BARE_CLOSE,
+                EXPECT_HTTP_403,
             ),
             (
                 b"CONNECT h:1 HTTP/x\r\nProxy-Authorization: Basic dTpw\r\n\r\n".as_slice(),
                 true,
-                EXPECT_HTTP_407_BARE_CLOSE,
+                EXPECT_HTTP_403,
             ),
             (
                 b"CONNECT h:1 HTTP/x\r\nProxy-Authorization: Basic dTpw\r\n\r\n".as_slice(),
                 false,
-                EXPECT_HTTP_407_BARE_CLOSE,
+                EXPECT_HTTP_403,
             ),
             (
                 b"CONNECT h:1 HTTP/x\r\n\r\n".as_slice(),
                 false,
-                EXPECT_HTTP_407_BARE_CLOSE,
+                EXPECT_HTTP_403,
             ),
         ] {
             let error = buffered_failure(bytes, anonymous, true, expected).await;
@@ -321,8 +321,8 @@ async fn thousands_of_header_lines_are_still_fully_scanned() {
     with_auth.extend_from_slice(b"Proxy-Authorization: Basic dXNlcjpwYXNz\r\n\r\n");
     let (result, response) = parse(&with_auth, true, false).await;
     assert!(matches!(result, Err(ServerError::Authentication(_))));
-    // No scheme is enabled on this server: the bare closing 407.
-    assert_eq!(response, EXPECT_HTTP_407_BARE_CLOSE);
+    // No scheme is enabled on this server: a closing 403.
+    assert_eq!(response, EXPECT_HTTP_403);
     bytes.extend_from_slice(b"\r\n");
     let (result, response) = parse(&bytes, true, false).await;
     assert_eq!(result.unwrap().target(), "example.com:443");
@@ -379,10 +379,10 @@ async fn fragmented_obs_headers_reach_the_real_auth_field() {
         for byte in bytes {
             peer.write_all(&[*byte]).await.unwrap();
         }
-        // The padded header name was found: the bare closing 407 comes back.
-        let mut response = vec![0; EXPECT_HTTP_407_BARE_CLOSE.len()];
+        // The padded header name was found: a closing 403 comes back.
+        let mut response = vec![0; EXPECT_HTTP_403.len()];
         peer.read_exact(&mut response).await.unwrap();
-        assert_eq!(response, EXPECT_HTTP_407_BARE_CLOSE);
+        assert_eq!(response, EXPECT_HTTP_403);
     };
     let server = async {
         let result = accept(&mut stream, &anon_options(true)).await;
