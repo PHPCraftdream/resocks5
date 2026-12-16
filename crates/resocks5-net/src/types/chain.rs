@@ -16,14 +16,15 @@ impl ProxyConfig {
     }
 
     pub(crate) fn same_route_node(&self, other: &Self) -> bool {
-        if !self.same_account(other)
-            || self.secure_only != other.secure_only
-            || self.allow_cleartext != other.allow_cleartext
-        {
-            return false;
-        }
+        self.same_account(other)
+            && self.secure_only == other.secure_only
+            && self.allow_cleartext == other.allow_cleartext
+            && self.same_secure_auth(other)
+    }
+
+    fn same_secure_auth(&self, _other: &Self) -> bool {
         #[cfg(feature = "secure-auth")]
-        match (&self.secure_auth, &other.secure_auth) {
+        match (&self.secure_auth, &_other.secure_auth) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.same_credentials(b),
             (None, None) => true,
             _ => false,
