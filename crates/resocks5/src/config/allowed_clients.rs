@@ -20,6 +20,7 @@
 //! against an IPv6 mask is treated as `::ffff:a.b.c.d`;
 //! IPv4-compatible (`::a.b.c.d` without ffff) is not normalized.
 
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv6Addr};
 
 use anyhow::{bail, Context, Result};
@@ -29,7 +30,9 @@ use anyhow::{bail, Context, Result};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AllowedClients {
     allow_all: bool,
-    rules: Vec<Rule>,
+    loopback: bool,
+    exact: HashSet<IpAddr>,
+    masks: Vec<Mask>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +52,9 @@ enum Mask {
 /// Compile a rule string. Fail-closed: any invalid element
 /// rejects the whole string.
 pub(crate) fn compile_allowed_clients(spec: &str) -> Result<AllowedClients> {
-    let mut rules = Vec::new();
+    let mut exact = HashSet::new();
+    let mut masks = Vec::new();
+    let mut loopback = false;
     let mut allow_all = false;
     for raw in spec.split(',') {
         let elem = raw.trim();
@@ -60,26 +65,37 @@ pub(crate) fn compile_allowed_clients(spec: &str) -> Result<AllowedClients> {
             allow_all = true;
             continue;
         }
-        rules.push(parse_element(elem).with_context(|| {
+        match parse_element(elem).with_context(|| {
             format!(
                 "allowed_clients: некорректный элемент {:?} в правиле {:?}",
                 elem, spec
             )
-        })?);
+        })? {
+            Rule::Exact(ip) => {
+                exact.insert(ip);
+            }
+            Rule::Loopback => loopback = true,
+            Rule::Mask(mask) => masks.push(mask),
+        }
     }
-    if rules.is_empty() && !allow_all {
+    if exact.is_empty() && masks.is_empty() && !loopback && !allow_all {
         bail!("allowed_clients: пустая строка правила");
     }
-    Ok(AllowedClients { allow_all, rules })
+    Ok(AllowedClients {
+        allow_all,
+        loopback,
+        exact,
+        masks,
+    })
 }
 
 impl AllowedClients {
     pub(crate) fn matches(&self, ip: IpAddr) -> bool {
         let ip = normalize_mapped(ip);
-        if self.allow_all {
-            return true;
-        }
-        self.rules.iter().any(|r| rule_matches(r, ip))
+        self.allow_all
+            || (self.loopback && ip.is_loopback())
+            || self.exact.contains(&ip)
+            || self.masks.iter().any(|mask| mask_matches(mask, ip))
     }
 }
 
@@ -93,14 +109,9 @@ fn normalize_mapped(ip: IpAddr) -> IpAddr {
     ip
 }
 
-fn rule_matches(rule: &Rule, ip: IpAddr) -> bool {
-    match rule {
-        Rule::Exact(exact) => *exact == ip,
-        Rule::Loopback => match ip {
-            IpAddr::V4(v4) => v4.is_loopback(),
-            IpAddr::V6(v6) => v6.is_loopback(),
-        },
-        Rule::Mask(Mask::V4(segs)) => match ip {
+fn mask_matches(mask: &Mask, ip: IpAddr) -> bool {
+    match mask {
+        Mask::V4(segs) => match ip {
             IpAddr::V4(v4) => {
                 let octets = v4.octets();
                 segs.iter()
@@ -109,7 +120,7 @@ fn rule_matches(rule: &Rule, ip: IpAddr) -> bool {
             }
             IpAddr::V6(_) => false,
         },
-        Rule::Mask(Mask::V6(segs)) => {
+        Mask::V6(segs) => {
             // IPv4 compared as ::ffff:a.b.c.d; IPv4-compatible untouched.
             let segs6: [u16; 8] = match ip {
                 IpAddr::V6(v6) => v6.segments(),
@@ -369,6 +380,25 @@ mod tests {
     }
 
     // ─── matcher ────────────────────────────────────────────────────
+
+    #[test]
+    fn exact_index_deduplicates_mapped_addresses_and_keeps_masks_separate() {
+        let rules = ok("192.0.2.1,::ffff:192.0.2.1,2001:db8::1,loopback,10.*.0.1");
+        assert_eq!(rules.exact.len(), 2);
+        assert_eq!(rules.masks.len(), 1);
+        for ip in [
+            "::ffff:192.0.2.1",
+            "192.0.2.1",
+            "2001:db8::1",
+            "127.0.0.2",
+            "::1",
+            "10.2.0.1",
+        ] {
+            assert!(rules.matches(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(!rules.matches("192.0.2.2".parse().unwrap()));
+        err("192.0.2.1,loopback,*,bad");
+    }
 
     #[test]
     fn exact_match_is_numeric() {
