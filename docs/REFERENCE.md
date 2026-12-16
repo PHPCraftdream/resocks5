@@ -567,6 +567,19 @@ penalize the upstream.
 | `users[].direct` | bool | false | Standalone proxy from the server IP, without upstreams. |
 | `users[].allowed_clients` | optional String | absent | Additional IP restriction; None is not serialized and does not widen the global policy. |
 
+The CLI and first-login enrollment edit the current file under the same
+lock. Changing a password, enabling or disabling an account, or switching
+routing mode edits just that field, inserting an omitted flag if needed.
+Removing a user deletes the selected array entry. KTAV may expand an inline
+container to fit the new value. Comments and formatting outside the edited
+range are preserved.
+
+KTAV 0.9 cannot append an array element directly. Adding an account can
+therefore reformat the `users` array, but keeps unknown fields. If the edit
+would discard comments inside the array (or inside a removed account), it
+fails without rewriting the file. Move those comments outside the affected
+range while the server is stopped, then retry.
+
 Create and change passwords/modes through `users`. The per-user
 `allowed_clients` is edited by hand on a stopped instance: there is no
 separate CLI command for this field. Do not edit the users file at the same

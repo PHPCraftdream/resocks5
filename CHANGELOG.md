@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `resocks5` now uses `ktav` 0.9.0 to edit account fields and remove users
+  without reserializing the entire settings file. First-login enrollment
+  updates only the stored hash. Adding an account may reformat the `users`
+  array. Edits that cannot preserve comments fail before writing.
+
 ## [0.5.2] - 2026-11-11
 
 ### Added

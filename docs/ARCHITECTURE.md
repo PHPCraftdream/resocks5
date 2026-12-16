@@ -441,9 +441,15 @@ The server also writes `resocks5.health.ktav` itself (the saved quarantine
 picture of the upstreams, see `network.health_save_sec`); it is not
 configuration.
 
-`resocks5 config` prints the authoritative field reference. KTAV supports
-`##`-prefixed comment lines, but `resocks5` itself never writes them — the
-generated files are pure values.
+`resocks5 config` prints the authoritative field reference. The default main
+template includes `##` comments. CLI mutations and first-login claims read
+one users document under the inter-process lock, resolve the account index
+against that snapshot and apply `ktav::edit` to the same source. The edited
+text goes through the existing atomic writer, not `ktav::to_file`. Adding
+an account replaces only the `users` array using its original value tree;
+unsupported edits fail before writing rather than dropping comments or
+unknown fields. Initial creation and generated health snapshots still use
+full-document writes.
 
 ## Testing strategy
 
