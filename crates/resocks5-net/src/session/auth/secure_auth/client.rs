@@ -143,6 +143,14 @@ impl SecureCredentials {
         self
     }
 
+    pub(crate) fn same_credentials(&self, other: &Self) -> bool {
+        self.user == other.user
+            && self.min_kdf == other.min_kdf
+            && self.allow_enrollment == other.allow_enrollment
+            && self.enrollment_kdf == other.enrollment_kdf
+            && bool::from(self.password.as_bytes().ct_eq(other.password.as_bytes()))
+    }
+
     /// The user name.
     pub fn user(&self) -> &str {
         &self.user

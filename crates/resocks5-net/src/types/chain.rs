@@ -6,6 +6,32 @@ use std::sync::Arc;
 use super::ProxyConfig;
 
 impl ProxyConfig {
+    pub(crate) fn same_account(&self, other: &Self) -> bool {
+        self.port == other.port
+            && self.protocol == other.protocol
+            && self.gate_level == other.gate_level
+            && self.host == other.host
+            && self.user == other.user
+            && self.password == other.password
+    }
+
+    pub(crate) fn same_route_node(&self, other: &Self) -> bool {
+        if !self.same_account(other)
+            || self.secure_only != other.secure_only
+            || self.allow_cleartext != other.allow_cleartext
+        {
+            return false;
+        }
+        #[cfg(feature = "secure-auth")]
+        match (&self.secure_auth, &other.secure_auth) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.same_credentials(b),
+            (None, None) => true,
+            _ => false,
+        }
+        #[cfg(not(feature = "secure-auth"))]
+        true
+    }
+
     /// Build a chain from outermost node to exit, discarding input gates.
     ///
     /// Returns `None` for an empty iterator; a single node has no gate.
@@ -79,7 +105,8 @@ impl ProxyConfig {
 }
 
 /// Identity key for a proxy chain, compared by each node's host, port,
-/// protocol, username, password, and gate level.
+/// protocol, account, gate level, credentials and authentication policy.
+/// Hashing uses the account subset; equality resolves policy collisions.
 /// Chain length and node order are significant; derived `is_gate` is ignored.
 /// Debug output reuses `ProxyConfig`'s credential-redacting formatter.
 #[derive(Clone, Debug)]
@@ -120,13 +147,7 @@ impl PartialEq for ChainKey {
         loop {
             match (left, right) {
                 (Some(a), Some(b)) => {
-                    if a.protocol != b.protocol
-                        || a.host != b.host
-                        || a.port != b.port
-                        || a.user != b.user
-                        || a.password != b.password
-                        || a.gate_level != b.gate_level
-                    {
+                    if !a.same_route_node(b) {
                         return false;
                     }
                     left = a.gate.as_deref();

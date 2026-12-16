@@ -61,7 +61,8 @@ pub enum RotatorError {
     /// The upstream list was empty. [`ProxyRotator::get_next`] would
     /// divide by zero, so empty rotators are rejected at construction.
     Empty,
-    /// The [`RatingPolicy`] failed validation; the string describes the
+    /// Conflicting authentication settings or an invalid rating policy. For
+    /// [`RatingPolicy`] validation failures the string describes the
     /// offending knob. Wrapped from [`RatingError::InvalidPolicy`].
     InvalidPolicy(String),
 }
@@ -88,7 +89,7 @@ impl From<RatingError> for RotatorError {
 }
 
 /// True when `a` and `b` refer to the same real-world upstream rating
-/// slot: endpoint, protocol, account and `gate_level` (the node's own rank:
+/// slot: endpoint, protocol, account, authentication settings and `gate_level` (the node's own rank:
 /// the same endpoint at two levels is two slots) all match. The `gate`
 /// LINK field is deliberately excluded — it records how the upstream is reached on
 /// this attempt (it is set on the gate-composite configs written to
@@ -98,12 +99,7 @@ impl From<RatingError> for RotatorError {
 /// per-event `record_failure`/`record_success` path. Cheap scalars
 /// are compared first so mismatching candidates exit early.
 pub(crate) fn same_upstream(a: &ProxyConfig, b: &ProxyConfig) -> bool {
-    a.port == b.port
-        && a.protocol == b.protocol
-        && a.gate_level == b.gate_level
-        && a.host == b.host
-        && a.user == b.user
-        && a.password == b.password
+    a.same_route_node(b)
 }
 
 pub(crate) fn upstream_hash(state: &RandomState, proxy: &ProxyConfig) -> u64 {
@@ -269,6 +265,7 @@ impl ProxyRotator {
     /// Construct a rotator with the default [`RatingPolicy`].
     ///
     /// # Panics
+    /// Panics on conflicting authentication settings for one upstream account.
     /// Panics when `proxies` is empty ([`RotatorError::Empty`]) or the
     /// default policy is invalid — see [`ProxyRotator::try_new`] for the
     /// fallible twin.
@@ -279,6 +276,7 @@ impl ProxyRotator {
     /// Fallibly construct a rotator with the default [`RatingPolicy`].
     ///
     /// # Errors
+    /// Conflicting authentication settings for one account return [`RotatorError::InvalidPolicy`].
     /// Returns [`RotatorError::Empty`] when `proxies` is empty.
     pub fn try_new(proxies: Vec<ProxyConfig>) -> Result<Self, RotatorError> {
         Self::try_with_policy(proxies, RatingPolicy::default())
@@ -287,6 +285,7 @@ impl ProxyRotator {
     /// Construct a rotator with a custom [`RatingPolicy`].
     ///
     /// # Panics
+    /// Panics on conflicting authentication settings for one upstream account.
     /// Panics when `proxies` is empty ([`RotatorError::Empty`]) or
     /// `policy` fails [`RatingPolicy::validate`]
     /// ([`RotatorError::InvalidPolicy`]) — see
@@ -299,6 +298,7 @@ impl ProxyRotator {
     /// Fallibly construct a rotator with a custom [`RatingPolicy`].
     ///
     /// # Errors
+    /// Conflicting authentication settings for one account return [`RotatorError::InvalidPolicy`].
     /// Returns [`RotatorError::Empty`] when `proxies` is empty, or
     /// [`RotatorError::InvalidPolicy`] when `policy` fails
     /// [`RatingPolicy::validate`].
@@ -323,6 +323,7 @@ impl ProxyRotator {
     /// entry first, otherwise evicting the least-recently-used entry.
     ///
     /// # Panics
+    /// Panics on conflicting authentication settings for one upstream account.
     /// Panics when `proxies` is empty ([`RotatorError::Empty`]) or
     /// `policy` fails [`RatingPolicy::validate`]
     /// ([`RotatorError::InvalidPolicy`]) — see
@@ -346,6 +347,7 @@ impl ProxyRotator {
     /// entry first, otherwise evicting the least-recently-used entry.
     ///
     /// # Errors
+    /// Conflicting authentication settings for one account return [`RotatorError::InvalidPolicy`].
     /// Returns [`RotatorError::Empty`] when `proxies` is empty, or
     /// [`RotatorError::InvalidPolicy`] when `policy` fails
     /// [`RatingPolicy::validate`].
@@ -380,12 +382,14 @@ impl ProxyRotator {
     /// [`take_probes`](ProxyRotator::take_probes) hands it out for one
     /// out-of-band check at a time.
     ///
-    /// Identical upstreams (same endpoint, protocol and account) are
+    /// Conflicting authentication settings for one account are rejected.
+    /// Identical upstreams (same endpoint, protocol, account and policy) are
     /// deduplicated at construction, keeping the first occurrence's
     /// position; [`RotatorError::Empty`] still applies to an empty
     /// input list.
     ///
     /// # Errors
+    /// Conflicting authentication settings for one account return [`RotatorError::InvalidPolicy`].
     /// Returns [`RotatorError::Empty`] when `proxies` is empty, or
     /// [`RotatorError::InvalidPolicy`] when `policy` or `quarantine` fails
     /// validation.
@@ -410,10 +414,15 @@ impl ProxyRotator {
             let bucket = by_identity
                 .entry(upstream_hash(&identity_hasher, &proxy))
                 .or_default();
-            if bucket
+            if let Some(&slot) = bucket
                 .iter()
-                .any(|slot| same_upstream(&proxy, &unique[*slot]))
+                .find(|&&slot| proxy.same_account(&unique[slot]))
             {
+                if !same_upstream(&proxy, &unique[slot]) {
+                    return Err(RotatorError::InvalidPolicy(
+                        "conflicting authentication settings for a repeated upstream".into(),
+                    ));
+                }
                 continue;
             }
             bucket.push(unique.len());
@@ -726,8 +735,8 @@ impl ProxyRotator {
     /// (eligibility, quarantine screening and RNG consumption at call
     /// time) yielding the same order, but the weighted keys are sorted
     /// and the `Arc<ProxyConfig>` candidates materialised only as the
-    /// iterator is consumed, so the cost is proportional to consumption
-    /// instead of the pool size. Draining it produces exactly
+    /// iterator is consumed. Creating the snapshot still takes O(N) time
+    /// and space for eligibility and keys. Draining it produces exactly
     /// [`ProxyRotator::pick_order`] for the same RNG state.
     pub fn pick_iter(self: &Arc<Self>) -> PickOrder {
         #[cfg(feature = "test-instrumentation")]

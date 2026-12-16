@@ -172,6 +172,51 @@ pub(super) fn apply_upstream_auth(
     }
 }
 
+// The two address families are separate rotators but share fallback routes.
+fn validate_cross_group_auth(v6: &[ProxyConfig], v4: &[ProxyConfig]) -> Result<()> {
+    if v6.is_empty() || v4.is_empty() {
+        return Ok(());
+    }
+    fn account(
+        p: &ProxyConfig,
+    ) -> (
+        std::mem::Discriminant<ProxyProtocol>,
+        &str,
+        u16,
+        Option<&str>,
+        Option<&str>,
+    ) {
+        (
+            std::mem::discriminant(&p.protocol),
+            &p.host,
+            p.port,
+            p.user.as_deref(),
+            p.password.as_deref(),
+        )
+    }
+    let policies: std::collections::HashMap<_, _> =
+        v6.iter().map(|p| (account(p), p.secure_only)).collect();
+    if v4.iter().any(|p| {
+        policies
+            .get(&account(p))
+            .is_some_and(|secure| *secure != p.secure_only)
+    }) {
+        anyhow::bail!("conflicting secure_only settings for an upstream in both address groups");
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_address_groups_cannot_weaken_authentication() {
+    let plain = ProxyConfig::socks5("h", 1).with_auth("u", "p");
+    let strict = plain.clone().secure_only();
+    let a = std::slice::from_ref(&plain);
+    let b = std::slice::from_ref(&strict);
+    assert!(validate_cross_group_auth(a, b).is_err());
+    assert!(validate_cross_group_auth(b, a).is_err());
+    assert!(validate_cross_group_auth(b, b).is_ok());
+}
+
 /// Diagnostic for one dropped line. Deliberately receives only the list
 /// name and line number: the raw line can be `user:pass@host:port`, and
 /// credentials must never reach the log.
@@ -475,6 +520,7 @@ pub(super) async fn run_server_inner() -> Result<()> {
     ));
 
     let (v6_proxies, v4_proxies, gate_proxies) = partition_proxy_groups(all_v6, all_v4);
+    validate_cross_group_auth(&v6_proxies, &v4_proxies)?;
     let gate_groups = group_gate_levels(gate_proxies);
 
     let has_https = !pl.https_v4.is_empty() || !pl.https_v6.is_empty();

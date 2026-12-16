@@ -79,3 +79,48 @@ fn valid_policy_still_constructs_and_get_next_is_infallible() {
     let _ = r.get_next();
     let _ = r.get_next();
 }
+
+#[test]
+fn conflicting_auth_policies_are_rejected_in_either_order() {
+    let plain = make_proxy("h", 1000).with_auth("account", "test-only");
+    for strict in [
+        plain.clone().secure_only(),
+        plain.clone().allow_cleartext(false),
+    ] {
+        assert_ne!(
+            crate::types::ChainKey::new(Arc::new(plain.clone())),
+            crate::types::ChainKey::new(Arc::new(strict.clone()))
+        );
+        for pair in [
+            vec![plain.clone(), strict.clone()],
+            vec![strict, plain.clone()],
+        ] {
+            let Err(RotatorError::InvalidPolicy(reason)) = ProxyRotator::try_new(pair) else {
+                panic!("conflicting policy accepted")
+            };
+            assert!(!reason.contains("test-only"));
+        }
+    }
+}
+
+#[cfg(feature = "secure-auth")]
+#[test]
+fn secure_only_credentials_are_not_identified_by_an_absent_password() {
+    let config = |password| {
+        make_proxy("h", 1000).with_secure_auth(crate::secure_auth::SecureCredentials::new(
+            "account", password,
+        ))
+    };
+    assert_eq!(ProxyRotator::new(vec![config("a"), config("a")]).len(), 1);
+    assert!(matches!(
+        ProxyRotator::try_new(vec![config("a"), config("b")]),
+        Err(RotatorError::InvalidPolicy(_))
+    ));
+    assert!(matches!(
+        ProxyRotator::try_new(vec![
+            config("a"),
+            config("a").with_min_kdf(crate::secure_auth::KdfParams::DEFAULT)
+        ]),
+        Err(RotatorError::InvalidPolicy(_))
+    ));
+}
