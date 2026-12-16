@@ -144,20 +144,8 @@ pub(crate) fn snapshot(groups: &[HealthGroup], now: u64) -> HealthFile {
 
 /// What changes the saved picture: everything but the countdown and the
 /// timestamp.
-fn signature(file: &HealthFile) -> Vec<(&str, &str, u8, &str, u32, u32)> {
-    file.upstreams
-        .iter()
-        .map(|e| {
-            (
-                e.upstream.as_str(),
-                e.group.as_str(),
-                e.gate,
-                e.state.as_str(),
-                e.trips,
-                e.failures,
-            )
-        })
-        .collect()
+fn signature(e: &HealthEntry) -> (&str, &str, u8, &str, u32, u32) {
+    (&e.upstream, &e.group, e.gate, &e.state, e.trips, e.failures)
 }
 
 /// Whole-second truncation of `saved_at` and of `remaining_sec` can move the
@@ -172,10 +160,10 @@ const DEADLINE_JITTER_SEC: u64 = 2;
 /// new failure) does and gets written.
 fn unchanged(last: &HealthFile, current: &HealthFile) -> bool {
     last.upstreams.len() == current.upstreams.len()
-        && signature(last) == signature(current)
         && last.upstreams.iter().zip(&current.upstreams).all(|(l, c)| {
-            deadline(l, last.saved_at).abs_diff(deadline(c, current.saved_at))
-                <= DEADLINE_JITTER_SEC
+            signature(l) == signature(c)
+                && deadline(l, last.saved_at).abs_diff(deadline(c, current.saved_at))
+                    <= DEADLINE_JITTER_SEC
         })
 }
 
@@ -568,7 +556,11 @@ pub(crate) fn save(path: &Path, file: &HealthFile) -> Result<()> {
 /// commit, and `write_atomic` creates the temp with `create_new` —
 /// without the reclaim one kept temp would fail every later save. A
 /// failed removal is a save error like any other.
-async fn save_offloaded(path: PathBuf, file: HealthFile, lock: Arc<UsersFileLock>) -> Result<()> {
+async fn save_offloaded(
+    path: PathBuf,
+    file: HealthFile,
+    lock: Arc<UsersFileLock>,
+) -> Result<HealthFile> {
     match tokio::task::spawn_blocking(move || {
         // Released when the last blocking write ends — not when the async
         // owner gives up waiting.
@@ -581,7 +573,7 @@ async fn save_offloaded(path: PathBuf, file: HealthFile, lock: Arc<UsersFileLock
             }
             park_for_tests(&path);
         }
-        save(&path, &file)
+        save(&path, &file).map(|()| file)
     })
     .await
     {
@@ -608,7 +600,7 @@ async fn save_final(
     )
     .await
     {
-        Ok(Ok(())) => {}
+        Ok(Ok(_)) => {}
         Ok(Err(error)) => {
             logger.proxy_failure(|| format!("could not save {}: {error:#}", path.display()))
         }
@@ -823,8 +815,8 @@ pub(crate) async fn run_saver(
             note_skip(&path);
             continue;
         }
-        match save_offloaded(path.clone(), current.clone(), Arc::clone(&lock)).await {
-            Ok(()) => {
+        match save_offloaded(path.clone(), current, Arc::clone(&lock)).await {
+            Ok(current) => {
                 failing = false;
                 last = Some(current);
             }

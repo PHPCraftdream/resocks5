@@ -476,9 +476,9 @@ fn signature_ignores_the_countdown_and_the_timestamp() {
     let a = file(vec![entry("socks5://a:1080", 0, STATE_QUARANTINED, 100, 1)]);
     let mut b = file(vec![entry("socks5://a:1080", 0, STATE_QUARANTINED, 40, 1)]);
     b.saved_at += 60;
-    assert_eq!(signature(&a), signature(&b));
+    assert_eq!(signature(&a.upstreams[0]), signature(&b.upstreams[0]));
     let c = file(vec![entry("socks5://a:1080", 0, STATE_PROBATION, 0, 1)]);
-    assert_ne!(signature(&a), signature(&c));
+    assert_ne!(signature(&a.upstreams[0]), signature(&c.upstreams[0]));
 }
 
 #[test]
@@ -501,7 +501,7 @@ fn signature_changes_when_only_the_group_differs() {
         500,
         2,
     )]);
-    assert_ne!(signature(&v6), signature(&v4));
+    assert_ne!(signature(&v6.upstreams[0]), signature(&v4.upstreams[0]));
     let again = file(vec![grouped(
         "socks5://x:1080",
         0,
@@ -511,8 +511,8 @@ fn signature_changes_when_only_the_group_differs() {
         2,
     )]);
     assert_eq!(
-        signature(&v6),
-        signature(&again),
+        signature(&v6.upstreams[0]),
+        signature(&again.upstreams[0]),
         "the countdown still does not matter"
     );
 }

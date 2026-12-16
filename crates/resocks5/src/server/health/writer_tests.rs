@@ -821,3 +821,33 @@ fn unchanged_compares_the_deadline_stably() {
     assert!(!unchanged(&last, &build(1000, 48)), "a re-trip 8 s later");
     assert!(!unchanged(&last, &build(1000, 43)), "beyond the jitter");
 }
+
+#[test]
+fn unchanged_rejects_length_order_and_late_field_changes() {
+    let original = file(vec![
+        grouped("a", 0, "v4", STATE_ALIVE, 0, 0),
+        grouped("b", 0, "v4", STATE_ALIVE, 0, 0),
+    ]);
+    let mut changed = original.clone();
+    changed.upstreams[1].failures += 1;
+    assert!(!unchanged(&original, &changed));
+    changed.upstreams[1].failures -= 1;
+    changed.upstreams.swap(0, 1);
+    assert!(!unchanged(&original, &changed));
+    changed.upstreams.swap(0, 1);
+    changed.upstreams.pop();
+    assert!(!unchanged(&original, &changed));
+    assert!(!unchanged(&changed, &original));
+}
+
+#[cfg(feature = "test-instrumentation")]
+#[test]
+fn perf208_unchanged_health_does_not_allocate_signatures() {
+    let last = file(vec![grouped("a", 0, "v4", STATE_QUARANTINED, 10, 1)]);
+    let mut current = last.clone();
+    current.saved_at += 1;
+    current.upstreams[0].remaining_sec -= 1;
+    let (same, counts) = crate::perf::measure(|| unchanged(&last, &current));
+    assert!(same);
+    assert_eq!(counts.requested_bytes, 0);
+}
