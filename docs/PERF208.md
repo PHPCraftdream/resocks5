@@ -36,12 +36,20 @@ workflow; более ранние этапы подтверждены локал
 
 ## CI-baseline: CoW-этап (Linux, Rust 1.88)
 
-Окружение: `ubuntu-24.04`, rustc/Cargo 1.88.0, target
-`x86_64-unknown-linux-gnu`, allocator `std::alloc::System`, профиль `test`,
-`RUSTFLAGS=-D warnings`, SDK с `zeroize,test-instrumentation`. Значения взяты
-из artifact `perf208-counters` прогона на коммите `ac7eace`
-([baseline/cow.json](perf208/baseline/cow.json)). Ячейка — «до → после».
-«До» — дословные replica прежнего кода в самих тестах, «после» — текущий код.
+Environment: `ubuntu-24.04`, Rust/Cargo 1.88.0, `x86_64-unknown-linux-gnu`,
+`std::alloc::System`, test profile, `RUSTFLAGS=-D warnings`, SDK with
+`zeroize,test-instrumentation`. The [recorded counters](perf208/baseline/cow.json)
+come from [run 49771231925](https://github.com/PHPCraftdream/resocks5/actions/runs/49771231925)
+at `49261f3`. Cells compare the reference path with the current path in the
+same binary, not two different builds.
+
+The direct-order fixture constructs a rotator inside both measurement scopes.
+Compared with `ac7eace`, both paths request 40 more bytes (131650 → 131690)
+with the new probe deadline index and cached deadline, even with quarantine
+disabled. This is a fixed construction cost in this fixture, not an extra
+allocation per pick. Both still make 1032 allocations; comparisons remain
+2138 for the full order and 255 for the first item. All other table values
+are unchanged.
 
 <!-- perf208:cow:begin -->
 | Сценарий | `alloc` | `realloc` | `requested_bytes` | `config_clones` | `sort_comparisons` |
@@ -55,7 +63,7 @@ workflow; более ранние этапы подтверждены локал
 | link_proxy, new address | 5 → 4 | 0 → 0 | 1157 → 1140 | 0 → 0 | 0 → 0 |
 | ProxyConfig::chain_arc, 1 node | 6 → 0 | 0 → 0 | 279 → 0 | 1 → 0 | 0 → 0 |
 | ProxyConfig::chain_arc, 4 nodes | 18 → 12 | 0 → 0 | 780 → 477 | 4 → 3 | 0 → 0 |
-| direct order, 1 of 256 consumed | 1032 → 1032 | 0 → 0 | 131650 → 131650 | 0 → 0 | 2138 → 255 |
+| direct order, 1 of 256 consumed | 1032 → 1032 | 0 → 0 | 131690 → 131690 | 0 → 0 | 2138 → 255 |
 <!-- perf208:cow:end -->
 
 Блок между маркерами генерирует `tests/perf208/render.py`; руками его не

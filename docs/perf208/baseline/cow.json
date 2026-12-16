@@ -1,7 +1,7 @@
 {
   "stage": "cow",
   "environment": "ubuntu-24.04, rustc 1.88.0, x86_64-unknown-linux-gnu, std::alloc::System, profile test, RUSTFLAGS=-D warnings",
-  "revision": "ac7eace",
+  "revision": "49261f3",
   "fields": [
     "alloc",
     "realloc",
@@ -208,14 +208,14 @@
       "before": {
         "alloc": 1032,
         "realloc": 0,
-        "requested_bytes": 131650,
+        "requested_bytes": 131690,
         "config_clones": 0,
         "sort_comparisons": 2138
       },
       "after": {
         "alloc": 1032,
         "realloc": 0,
-        "requested_bytes": 131650,
+        "requested_bytes": 131690,
         "config_clones": 0,
         "sort_comparisons": 255
       }
