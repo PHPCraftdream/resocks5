@@ -504,6 +504,11 @@ the upstream to be another resocks5 or a client built on `resocks5-net`. A
 malformed `;secure_only` option, or a leftover 0.4.x `;gssapi=` suffix,
 skips the entry with a warning (the entry text is never printed).
 
+Do not repeat the same upstream account with different `secure_only`
+settings. The application rejects conflicting policies at startup, including
+across IPv4 and IPv6 exit groups, rather than picking one by input order.
+The comparison uses the effective policy after applying the global setting.
+
 IPv6 with a port is written in square brackets. The protocol scheme is given
 by the array name, not by a mandatory URL prefix of the element. Invalid
 elements are skipped with a warning that does not publish credentials.

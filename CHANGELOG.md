@@ -14,6 +14,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   updates only the stored hash. Adding an account may reformat the `users`
   array. Edits that cannot preserve comments fail before writing.
 
+- Rotators reject conflicting authentication settings for the same upstream
+  account rather than silently choosing the first policy. Use fallible
+  constructors for untrusted configuration. Chain keys distinguish policies.
+- HTTP authentication refusals with no applicable scheme now close with 403;
+  malformed non-UTF-8 authorization headers get 400. A 407 always carries a
+  challenge in the inbound server.
+
+### Fixed
+
+- Keep Argon2 permits until blocking work finishes, even after cancellation.
+  Bound verified-password expiry metadata and preserve FIFO refresh order.
+- Index probe deadlines, exact client addresses and client key lookups.
+  Reuse parsed account secrets, avoid temporary HMAC buffers and HTTP header
+  copies, and reduce routing and health snapshot allocations.
+
 ## [0.5.2] - 2026-11-11
 
 ### Added

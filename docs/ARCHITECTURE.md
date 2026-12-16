@@ -190,6 +190,13 @@ is the hard layer on top:
   double the length, up to `quarantine_max_sec`. No client request ever waits on
   a probe.
 
+Each rotator indexes pending checks by deadline and slot. A request with
+no due slot checks one cached deadline under the ratings lock, without a
+full scan or a detached task. Reindexing a changed deadline costs O(log N);
+claiming K due slots costs O(K log N) including restoration of slot order.
+Checks remain demand-driven. Weighted selection still snapshots O(N) keys;
+only the ordering and materialization of candidates are lazy.
+
 Failures that land while an upstream is already quarantined (requests that
 started before the trip) are ignored, so they cannot inflate the backoff.
 
@@ -388,7 +395,21 @@ when clear text is on); a refusal or the round cap is a `407` with
   snapshot, so a CLI or users-file change requires a server restart. The
   only runtime update is the init claim below.
 
+The SDK's anonymous-only entry point has no applicable authentication
+challenge and refuses access with 403. A malformed non-UTF-8 authorization
+header gets 400. The application has a secure method and still advertises it.
+
 ### Flood bounds
+
+- Parsed secrets are shared within the startup snapshot. Updating a claimed
+  secret publishes the stored and parsed forms together. This trades memory
+  per account for avoiding repeated PHC decoding. The SDK store contract
+  still requires an owned secret for a secure exchange.
+- The blocking job owns its derivation permit until it exits; cancelling the
+  async waiter does not admit another computation prematurely.
+- The verified-password index holds one expiry record per cached tag. The
+  SDK client key cache uses a separate bounded owner index and FIFO order.
+  Both have expected constant-time lookups and logarithmic index updates.
 
 - Secure auth costs the server HMACs only; the client pays for Argon2.
 - `PeerStore::check_password` overrides the SDK default: a verified-credential

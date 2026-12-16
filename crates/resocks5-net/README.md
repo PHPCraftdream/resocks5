@@ -163,7 +163,11 @@ strongest method the client supports):
 - **Anonymous** — SOCKS5 0x00 / HTTP without credentials, only when
   `ServerOptions::allow_anonymous(true)` (default off).
 
-With no acceptable method, SOCKS5 answers `[5, 0xFF]`; HTTP answers a
+With no acceptable method, SOCKS5 answers `[5, 0xFF]`. Without any enabled
+HTTP authentication scheme, a refusal is a closing `403`, not a `407`
+without a challenge. Non-UTF-8 `Proxy-Authorization` gets `400`.
+When authentication is available, an unauthenticated HTTP request that
+cannot be admitted anonymously receives a
 keep-alive `407` listing the enabled schemes (`Proxy-Authenticate:
 Resocks5-Secure`, then `Proxy-Authenticate: Basic realm="resocks5"` while
 clear text is on) so standard clients retry on the same connection. After
@@ -254,7 +258,7 @@ Contracts:
   (0x80), then clear text (0x02, while `allow_cleartext`), then anonymous
   (0x00, while `allow_anonymous`); nothing acceptable answers `[5, 255]`.
   HTTP serves a request without `Proxy-Authorization` when anonymous access
-  is allowed; otherwise a keep-alive 407 lists the enabled schemes
+  is allowed; otherwise a keep-alive 407 lists the enabled schemes, if any
   (`Resocks5-Secure`, then `Basic realm="resocks5"` while clear text is on)
   so standard clients retry with credentials on the same connection.
 - HTTP request line and headers are limited to 16KiB **including** `\r\n\r\n`.
@@ -331,7 +335,7 @@ offers secure auth (0x80), then clear text (0x02, while
 `options.allow_anonymous`); a client offering none of them gets
 `[5, 0xFF]` and `ServerError::Authentication`. The HTTP side serves a
 request without `Proxy-Authorization` when anonymous access is allowed;
-otherwise it answers a keep-alive `407` listing the enabled schemes
+otherwise it sends `403` if none are enabled, or a keep-alive `407` listing the enabled schemes
 (`Proxy-Authenticate: Resocks5-Secure`, then
 `Proxy-Authenticate: Basic realm="resocks5"` while clear text is on), so a
 standard client retries with credentials on the same connection. The
@@ -402,7 +406,12 @@ are allowed. `ProxyConfig::gate_level` stores the rank, `with_gate_level`
 sets it, and `as_gate` promotes zero to level 1 without lowering a higher
 rank. `chain` links nodes outermost-first; `chain_nodes` returns that order
 and `chain_len` its count. `ChainKey` identity includes node order, length,
-and every node's protocol, host, port, username, password and gate level.
+and every node's protocol, host, port, account, gate level and authentication
+settings (including secure credentials, enrollment and KDF policies).
+For a repeated endpoint, protocol, gate level and account (user and plain
+password fields), conflicting settings are an `InvalidPolicy` error from
+fallible rotator constructors. Infallible constructors panic on invalid
+configuration. Identical entries still share the first rating slot.
 Parse a proxy entry with `parse_proxy_str(line, protocol)` or use
 `ProxyConfig::from_addr(protocol, addr)`; host accepts domains, IPv4 and
 bracketed or bare IPv6, and password may contain `:`. A URI form exists
