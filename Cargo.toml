@@ -51,7 +51,7 @@ subtle = "2.6"
 argon2 = "0.6"
 clap = { version = "4", features = ["derive"] }
 rpassword = "7"
-ktav = "0.8.1"
+ktav = "0.9.0"
 
 [profile.dev]
 opt-level = 0
