@@ -14,7 +14,7 @@ use resocks5_net::chain::{ChainPlan, GateLevels};
 use resocks5_net::connect::{connect_hedged, AttemptOutcome, AttemptReport, HedgeOptions};
 use resocks5_net::pool::{AnyUpstream, ProxyPool};
 use resocks5_net::rotator::ProxyRotator;
-use resocks5_net::types::{ChainKey, ProxyConfig};
+use resocks5_net::types::ChainKey;
 
 /// Gate-plan build observer for the dial route.
 /// Production uses `NoopPlanBuildRecorder` (a stateless ZST):
@@ -90,10 +90,15 @@ pub(super) async fn establish_connection_traced<R: PlanBuildRecorder>(
     let mut attempts: usize = 0;
     // Complete-chain route keys keep sticky and lazy picks within one budget.
     let mut tried_routes = HashSet::<ChainKey>::new();
-    let exits: Vec<_> = [v6_rotator, v4_rotator]
-        .iter()
-        .filter_map(|r| r.as_ref().cloned())
-        .collect();
+    let pair;
+    let exits: &[Arc<ProxyRotator>] = match (v6_rotator, v4_rotator) {
+        (Some(v6), Some(v4)) => {
+            pair = [v6.clone(), v4.clone()];
+            &pair
+        }
+        (Some(one), None) | (None, Some(one)) => std::slice::from_ref(one),
+        (None, None) => &[],
+    };
     let mut plan: Option<ChainPlan> = None;
     // The gates cartesian product must not consume the whole budget
     // before the direct fallback is tried: reserve it one attempt when
@@ -105,10 +110,7 @@ pub(super) async fn establish_connection_traced<R: PlanBuildRecorder>(
             .any(|r| !r.is_empty()),
     );
 
-    let ctag: String = match client_user {
-        Some(u) => format!(" [client={}]", u),
-        None => " [client=anon]".to_string(),
-    };
+    let ctag = client_tag(client_user);
 
     if banned.is_match(target_addr) {
         logger.banned_target(|| format!("Target address {} is banned{}", target_addr, ctag));
@@ -120,7 +122,7 @@ pub(super) async fn establish_connection_traced<R: PlanBuildRecorder>(
     let connect_timeout = Duration::from_secs(network.connect_timeout_sec);
     super::probes::spawn_chain_probes(
         gates.clone(),
-        exits.clone(),
+        exits,
         pool.clone(),
         logger.clone(),
         connect_timeout,
@@ -129,14 +131,15 @@ pub(super) async fn establish_connection_traced<R: PlanBuildRecorder>(
     );
 
     let mut candidates: Vec<Candidate> = Vec::new();
+    let mut proxies = Vec::new();
     for rotator in [v6_rotator, v4_rotator].iter().filter_map(|&r| r.as_ref()) {
         if let Some(cached_proxy) = rotator.get_linked(target_addr) {
             if cached_proxy.gate.is_none() {
                 let route = ChainKey::singleton(&cached_proxy);
                 if tried_routes.insert(route) {
+                    proxies.push(cached_proxy);
                     candidates.push(Candidate {
                         rotator: rotator.clone(),
-                        proxy: cached_proxy,
                         cached: true,
                     });
                     // One launch budget: a queued sticky candidate owns a
@@ -168,19 +171,14 @@ pub(super) async fn establish_connection_traced<R: PlanBuildRecorder>(
                 rotator.unlink_proxy(target_addr);
                 continue;
             }
-            let route = pick.key();
-            if tried_routes.contains(&route) {
-                continue;
-            }
             // A cached chain honours the same direct fallback reserve as
             // the fresh plan, so several sticky chains cannot spend the
             // reserved attempt; a budget of 1 stays cache-first.
             let cache_budget_free =
                 attempts + direct_reserve < max_attempts || (max_attempts == 1 && attempts == 0);
-            if !cache_budget_free {
+            if !cache_budget_free || !tried_routes.insert(pick.key()) {
                 continue;
             }
-            tried_routes.insert(route.clone());
             attempts += 1;
             logger.cache_attempt(|| {
                 format!("Attempting to use cached proxy for {}{}", target_addr, ctag)
@@ -230,7 +228,7 @@ pub(super) async fn establish_connection_traced<R: PlanBuildRecorder>(
                         .get_or_insert_with(|| {
                             if attempts + direct_reserve < max_attempts {
                                 recorder.record(gates.len(), exits.len());
-                                ChainPlan::new(gates, &exits)
+                                ChainPlan::new(gates, exits)
                             } else {
                                 recorder.record(0, 0);
                                 ChainPlan::new(&GateLevels::default(), &[])
@@ -255,7 +253,7 @@ pub(super) async fn establish_connection_traced<R: PlanBuildRecorder>(
 
     if !gates.is_empty() && attempts + direct_reserve < max_attempts && plan.is_none() {
         recorder.record(gates.len(), exits.len());
-        plan = Some(ChainPlan::new(gates, &exits));
+        plan = Some(ChainPlan::new(gates, exits));
     }
     while !gates.is_empty() && attempts + direct_reserve < max_attempts {
         let Some(pick) = plan.as_mut().expect("initialized chain plan").next() else {
@@ -339,18 +337,17 @@ pub(super) async fn establish_connection_traced<R: PlanBuildRecorder>(
         if attempts + candidates.len() >= max_attempts {
             break;
         }
-        for proxy_config in rotator.pick_iter() {
-            let route = ChainKey::singleton(&proxy_config);
-            if tried_routes.contains(&route) {
+        let mut order = rotator.pick_iter();
+        while attempts + candidates.len() < max_attempts {
+            let Some(proxy_config) = order.next() else {
+                break;
+            };
+            if !tried_routes.insert(ChainKey::singleton(&proxy_config)) {
                 continue;
             }
-            if attempts + candidates.len() >= max_attempts {
-                break;
-            }
-            tried_routes.insert(route);
+            proxies.push(proxy_config);
             candidates.push(Candidate {
                 rotator: rotator.clone(),
-                proxy: proxy_config,
                 cached: false,
             });
         }
@@ -360,14 +357,9 @@ pub(super) async fn establish_connection_traced<R: PlanBuildRecorder>(
     // sticky candidates lead it, so truncation keeps the cache first.
     candidates.truncate(max_attempts.saturating_sub(attempts));
     let hedge_delay = Duration::from_millis(network.hedge_delay_ms);
-    let proxies: Vec<_> = candidates
-        .iter()
-        .map(|candidate| candidate.proxy.clone())
-        .collect();
-    let candidates = Arc::new(candidates);
+    proxies.truncate(candidates.len());
     let logger = logger.clone();
     let target = target_addr.to_owned();
-    let ctag = ctag.clone();
     match connect_hedged(
         &proxies,
         target_addr,
@@ -391,10 +383,25 @@ pub(super) async fn establish_connection_traced<R: PlanBuildRecorder>(
     }
 }
 
+fn client_tag(user: Option<&str>) -> std::borrow::Cow<'static, str> {
+    match user {
+        Some(name) => format!(" [client={name}]").into(),
+        None => " [client=anon]".into(),
+    }
+}
+
+#[test]
+fn anonymous_tag_is_borrowed_and_named_tags_keep_the_log_format() {
+    assert!(matches!(
+        client_tag(None),
+        std::borrow::Cow::Borrowed(" [client=anon]")
+    ));
+    assert_eq!(client_tag(Some("alice")), " [client=alice]");
+}
+
 /// One upstream a request may race through.
 struct Candidate {
     rotator: Arc<ProxyRotator>,
-    proxy: Arc<ProxyConfig>,
     /// Came from the target's sticky-cache entry.
     cached: bool,
 }
@@ -406,11 +413,8 @@ fn report_attempt(
     logger: &Arc<Logger>,
     ctag: &str,
 ) {
-    let Candidate {
-        rotator,
-        proxy,
-        cached,
-    } = candidate;
+    let Candidate { rotator, cached } = candidate;
+    let proxy = &report.proxy;
     let path = if *cached { "cache" } else { "direct" };
     let ms = report.elapsed.as_millis();
     match &report.outcome {

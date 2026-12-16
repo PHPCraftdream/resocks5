@@ -61,10 +61,8 @@ where
     F: Fn(P) -> Option<Fut> + Send + Sync + 'static,
     Fut: Future<Output = CheckResult> + Send + 'static,
 {
-    let check = Arc::new(check);
     let mut tasks = JoinSet::new();
     for payload in payloads {
-        let check = Arc::clone(&check);
         let Some(future) = check(payload.clone()) else {
             continue;
         };

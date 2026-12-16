@@ -310,3 +310,14 @@ fn perf208_singleton_exit_scaling_boundary_and_owner() {
         }
     }
 }
+
+#[test]
+fn perf208_mark_dead_searches_a_sorted_snapshot_logarithmically() {
+    let exits = [rotator((0..256).map(p).collect())];
+    let mut plan = ChainPlan::new(&GateLevels::default(), &exits);
+    let last = &exits[0].all_proxies()[255];
+    let (_, counts) = measure(|| plan.mark_dead(last));
+    assert!((1..=9).contains(&counts.mark_dead_eligible_checks));
+    assert_eq!(plan.layers[0].live, 255);
+    assert!(plan.all(|pick| !same_upstream(&pick.exit().proxy, last)));
+}

@@ -21,8 +21,7 @@ pub(super) fn healthy_prefix(gates: &GateLevels, rank: u8) -> Option<ProxyConfig
         if level_rank > rank {
             nodes.push(
                 rotator
-                    .pick_order()
-                    .into_iter()
+                    .pick_iter()
                     .find(|proxy| !rotator.is_quarantined(proxy))?,
             );
         }
@@ -132,7 +131,7 @@ pub(crate) fn probe_lease(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_chain_probes(
     gates: Arc<GateLevels>,
-    exits: Vec<Arc<ProxyRotator>>,
+    exits: &[Arc<ProxyRotator>],
     pool: Arc<ProxyPool>,
     logger: Arc<Logger>,
     connect_timeout: Duration,
@@ -142,7 +141,7 @@ pub(super) fn spawn_chain_probes(
     if let Some((_, outermost)) = gates.iter().next() {
         super::route::spawn_due_probes(outermost, &pool, &logger, connect_timeout);
     }
-    for rotator in &exits {
+    for rotator in exits {
         super::route::spawn_due_probes(rotator, &pool, &logger, connect_timeout);
     }
     for (rank, rotator) in gates.iter().skip(1) {
@@ -165,9 +164,8 @@ pub(super) fn spawn_chain_probes(
                 let Some(prefix) = healthy_prefix(&gates, rank) else {
                     return;
                 };
-                let budget =
-                    probe_deadline(connect_timeout, handshake_timeout, prefix.nodes().len())
-                        .saturating_sub(Duration::from_secs(1));
+                let budget = probe_deadline(connect_timeout, handshake_timeout, prefix.chain_len())
+                    .saturating_sub(Duration::from_secs(1));
                 let deadline = claim_instant_plus(claimed, budget);
                 probe_chain(ProbeAttempt {
                     prefix: &prefix,
@@ -373,6 +371,27 @@ mod tests {
             .map(|node| node.host.as_str())
             .collect();
         assert_eq!(hosts, ["a"]);
+    }
+
+    #[test]
+    fn probe_prefix_uses_only_the_remaining_healthy_slot() {
+        let unavailable = proxy("down", 9);
+        let healthy = proxy("live", 9);
+        let group = Arc::new(
+            ProxyRotator::try_with_quarantine(
+                vec![unavailable.clone(), healthy.clone()],
+                Default::default(),
+                QuarantinePolicy::default(),
+                16,
+                Duration::from_secs(60),
+            )
+            .unwrap(),
+        );
+        assert!(group.quarantine_now(&unavailable).is_some());
+        let gates = GateLevels::new(vec![(9, group.clone())]);
+        assert_eq!(healthy_prefix(&gates, 3).unwrap().host, "live");
+        assert!(group.quarantine_now(&healthy).is_some());
+        assert!(healthy_prefix(&gates, 3).is_none());
     }
 
     #[test]

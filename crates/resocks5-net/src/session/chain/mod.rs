@@ -328,17 +328,15 @@ impl ChainPlan {
                     #[cfg(all(test, feature = "test-instrumentation"))]
                     crate::perf::operation(|c| c.mark_dead_index_lookups += 1);
                     cursor.rotator().index_of(proxy).is_some_and(|i| {
-                        #[cfg(all(test, feature = "test-instrumentation"))]
-                        {
-                            cursor.eligible().iter().any(|eligible| {
+                        // Ratings snapshots enumerate eligible slots in ascending order.
+                        cursor
+                            .eligible()
+                            .binary_search_by(|slot| {
+                                #[cfg(all(test, feature = "test-instrumentation"))]
                                 crate::perf::operation(|c| c.mark_dead_eligible_checks += 1);
-                                *eligible == i
+                                slot.cmp(&i)
                             })
-                        }
-                        #[cfg(not(all(test, feature = "test-instrumentation")))]
-                        {
-                            cursor.eligible().contains(&i)
-                        }
+                            .is_ok()
                     })
                 })
             };
@@ -477,7 +475,7 @@ fn lazy_layer(rotators: &[Arc<ProxyRotator>]) -> Layer {
 }
 
 /// Number of distinct singleton identities in the union of eligible
-/// slices. Identity means the same 6 fields as a singleton_key /
+/// slices. Identity includes the same authentication policy as a singleton_key /
 /// ChainKey node (gate reference and is_gate ignored); buckets keyed by
 /// upstream_hash with a random key, collisions resolved by
 /// same_upstream — accuracy without key clones.

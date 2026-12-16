@@ -83,17 +83,19 @@ impl Ratings {
             return false;
         }
         let mut inner = self.inner.lock().unwrap();
-        let Some(cell) = inner.quarantine.get_mut(i) else {
+        if i >= inner.quarantine.len() {
             return false;
-        };
-        cell.restore(
-            health.state == UpstreamState::Quarantined,
-            health.remaining,
-            health.trips,
-            health.consecutive,
-            now,
-            &self.quarantine,
-        );
+        }
+        inner.update_slot(i, |cell| {
+            cell.restore(
+                health.state == UpstreamState::Quarantined,
+                health.remaining,
+                health.trips,
+                health.consecutive,
+                now,
+                &self.quarantine,
+            )
+        });
         true
     }
 }

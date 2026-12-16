@@ -172,6 +172,10 @@ pub(super) struct Cell {
 }
 
 impl Cell {
+    pub(super) fn probe_at(&self) -> Option<Instant> {
+        self.lease_until.or(self.until)
+    }
+
     pub(super) fn state(&self, now: Instant) -> State {
         match self.until {
             None => State::Healthy,

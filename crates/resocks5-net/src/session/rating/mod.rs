@@ -32,7 +32,29 @@ use quarantine::{Cell, State};
 struct Inner {
     cells: Vec<Sand>,
     quarantine: Vec<Cell>,
+    probes: std::collections::BTreeSet<(Instant, usize)>,
+    next_probe: Option<Instant>,
     rng: SmallRng,
+}
+
+impl Inner {
+    // All slot changes and their deadlines share the ratings lock.
+    fn update_slot<T>(&mut self, i: usize, update: impl FnOnce(&mut Cell) -> T) -> T {
+        let cell = &mut self.quarantine[i];
+        let old = cell.probe_at();
+        let result = update(cell);
+        let new = cell.probe_at();
+        if old != new {
+            if let Some(time) = old {
+                self.probes.remove(&(time, i));
+            }
+            if let Some(time) = new {
+                self.probes.insert((time, i));
+            }
+            self.next_probe = self.probes.first().map(|&(time, _)| time);
+        }
+        result
+    }
 }
 
 /// Thread-safe weighted-random upstream selector driven by exponential-decay
@@ -111,6 +133,8 @@ impl Ratings {
             inner: Mutex::new(Inner {
                 cells: (0..n).map(|_| Sand::new(now)).collect(),
                 quarantine: (0..n).map(|_| Cell::default()).collect(),
+                probes: Default::default(),
+                next_probe: None,
                 rng: SmallRng::from_os(),
             }),
         })
@@ -174,7 +198,7 @@ impl Ratings {
         if !self.quarantine.enabled() {
             return None;
         }
-        inner.quarantine[i].hard_failure(now, &self.quarantine)
+        inner.update_slot(i, |cell| cell.hard_failure(now, &self.quarantine))
     }
 
     /// Apply a probe's success only while `claim` still owns the slot:
@@ -194,7 +218,7 @@ impl Ratings {
         if self.policy.enabled() {
             inner.cells[claim.index].observe_success(now, &self.policy);
         }
-        inner.quarantine[claim.index].success();
+        inner.update_slot(claim.index, Cell::success);
         true
     }
 
@@ -221,7 +245,7 @@ impl Ratings {
         if !self.quarantine.enabled() {
             return None;
         }
-        inner.quarantine[claim.index].hard_failure(now, &self.quarantine)
+        inner.update_slot(claim.index, |cell| cell.hard_failure(now, &self.quarantine))
     }
 
     /// Quarantine upstream `i` right away, without waiting for the failure
@@ -234,8 +258,8 @@ impl Ratings {
         }
         let mut inner = self.inner.lock().unwrap();
         let now = Instant::now();
-        let cell = inner.quarantine.get_mut(i)?;
-        Some(cell.trip_now(now, &self.quarantine))
+        inner.quarantine.get(i)?;
+        Some(inner.update_slot(i, |cell| cell.trip_now(now, &self.quarantine)))
     }
 
     /// [`Ratings::quarantine_now`] unless the upstream is already tripped
@@ -251,11 +275,10 @@ impl Ratings {
         }
         let mut inner = self.inner.lock().unwrap();
         let now = Instant::now();
-        let cell = inner.quarantine.get_mut(i)?;
-        if cell.is_tripped() {
+        if inner.quarantine.get(i)?.is_tripped() {
             return None;
         }
-        Some(cell.trip_now(now, &self.quarantine))
+        Some(inner.update_slot(i, |cell| cell.trip_now(now, &self.quarantine)))
     }
 
     /// Record a success for upstream `i`. Also lifts any quarantine.
@@ -268,7 +291,7 @@ impl Ratings {
             let now = Instant::now();
             inner.cells[i].observe_success(now, &self.policy);
         }
-        inner.quarantine[i].success();
+        inner.update_slot(i, Cell::success);
     }
 
     /// `true` while upstream `i` is quarantined or on probation (tripped
@@ -348,6 +371,7 @@ impl Ratings {
             cells,
             quarantine,
             rng,
+            ..
         } = &mut *inner;
         let eligible: Vec<usize> = if self.quarantine.enabled()
             && quarantine.iter().any(|c| c.state(now) == State::Healthy)
@@ -443,13 +467,21 @@ impl Ratings {
             return Vec::new();
         }
         let mut inner = self.inner.lock().unwrap();
-        inner
-            .quarantine
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(i, c)| {
-                c.try_lease(now, &self.quarantine)
-                    .map(|token| ProbeClaim { index: i, token })
+        if inner.next_probe.is_none_or(|deadline| deadline > now) {
+            return Vec::new();
+        }
+        // Collect first: a lease must never be issued twice in the same call.
+        let mut due: Vec<_> = inner
+            .probes
+            .range(..=(now, usize::MAX))
+            .map(|&(_, index)| index)
+            .collect();
+        due.sort_unstable(); // Preserve slot order even if deadlines differ.
+        due.into_iter()
+            .filter_map(|index| {
+                inner
+                    .update_slot(index, |cell| cell.try_lease(now, &self.quarantine))
+                    .map(|token| ProbeClaim { index, token })
             })
             .collect()
     }
@@ -627,6 +659,28 @@ mod quarantine_tests {
         let t1 = t0 + Duration::from_secs(31);
         assert_eq!(r.take_probes_at(t1), vec![0, 1]);
         assert_eq!(r.pick_order_at(t1).len(), 2);
+    }
+
+    #[test]
+    fn probe_index_orders_slots_and_removes_expired_ownership() {
+        let r = ratings(4);
+        let now = Instant::now();
+        trip(&r, 2, now);
+        trip(&r, 0, now + Duration::from_secs(1));
+        assert!(r.take_probes_at(now).is_empty());
+        assert_eq!(
+            r.inner.lock().unwrap().next_probe,
+            Some(now + Duration::from_secs(30))
+        );
+        let due = now + Duration::from_secs(31);
+        assert_eq!(r.take_probes_at(due), [0, 2]);
+        assert!(r.take_probes_at(due).is_empty());
+        r.on_success(2);
+        assert_eq!(r.take_probes_at(due + Duration::from_secs(25)), [0]);
+        r.on_success(0);
+        let inner = r.inner.lock().unwrap();
+        assert!(inner.probes.is_empty());
+        assert!(inner.next_probe.is_none());
     }
 
     #[test]

@@ -91,52 +91,80 @@ pub(crate) fn spawn_due_probes(
     logger: &Arc<Logger>,
     connect_timeout: std::time::Duration,
 ) {
-    let rotator = rotator.clone();
-    let pool = pool.clone();
-    let logger = logger.clone();
-    // Detached by design: the probe loop outlives this spawner and
-    // reports only through the rotator and the logger, so no handle is
-    // kept.
-    tokio::spawn(async move {
-        // At capacity the probe is deferred (review P2 №5): the endpoint
-        // is saturated by real traffic, so connecting anyway would distort
-        // the cap and a failure there would blame the upstream for our own
-        // load.
-        let reserve = move |proxy: &ProxyConfig| pool.reserve_permit(proxy).ok();
-        for event in rotator.probe_due_with(connect_timeout, reserve).await {
-            match event {
-                resocks5_net::rotator::ProbeEvent::Recovered { proxy } => {
-                    // A recovery is a lifecycle event, not a failure
-                    // (CC-10/GA-05).
-                    logger.lifecycle(|| {
-                        format!(
-                            "Upstream {} is reachable again - back in rotation",
-                            print_cfg(&proxy)
-                        )
-                    })
+    for claim in rotator.take_probe_claims() {
+        // At capacity leave the lease to expire without rating the endpoint.
+        let Ok(permit) = pool.reserve_permit(&claim.proxy) else {
+            continue;
+        };
+        let rotator = Arc::clone(rotator);
+        let logger = Arc::clone(logger);
+        // Detached by design: a probe reports through its generation-checked claim.
+        tokio::spawn(async move {
+            let proxy = &claim.proxy;
+            let address = (proxy.host.as_str(), proxy.port);
+            let result =
+                tokio::time::timeout(connect_timeout, tokio::net::TcpStream::connect(address))
+                    .await;
+            let _permit = permit;
+            let reason = match result {
+                Ok(Ok(socket)) => {
+                    drop(socket);
+                    if rotator.record_success_for(&claim) {
+                        logger.lifecycle(|| {
+                            format!(
+                                "Upstream {} is reachable again - back in rotation",
+                                print_cfg(proxy)
+                            )
+                        });
+                    }
+                    return;
                 }
-                resocks5_net::rotator::ProbeEvent::StillDown {
-                    proxy,
-                    quarantined_for,
-                    reason,
-                } => logger.proxy_failure(|| {
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => format!("no answer within {connect_timeout:?}"),
+            };
+            if let Some(duration) = rotator.record_hard_failure_for(&claim) {
+                logger.proxy_failure(|| {
                     format!(
                         "Upstream {} is still unreachable ({}) - quarantined for {}s",
-                        print_cfg(&proxy),
+                        print_cfg(proxy),
                         reason,
-                        quarantined_for.as_secs()
+                        duration.as_secs()
                     )
-                }),
-                _ => {}
+                });
             }
-        }
-    });
+        });
+    }
 }
 
 #[cfg(all(test, feature = "test-instrumentation"))]
 mod perf_tests {
     use super::*;
     use resocks5_net::chain::{ChainPlan, GateLevels};
+
+    #[tokio::test]
+    async fn perf208_no_due_probes_do_not_spawn_empty_tasks() {
+        let group = Arc::new(
+            ProxyRotator::try_with_quarantine(
+                vec![ProxyConfig::socks5("idle.invalid", 1080)],
+                Default::default(),
+                Default::default(),
+                4,
+                std::time::Duration::from_secs(1),
+            )
+            .unwrap(),
+        );
+        let pool = Arc::new(ProxyPool::new(
+            Default::default(),
+            std::time::Duration::from_secs(1),
+            1,
+        ));
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let logger = Arc::new(Logger::new(tx, Default::default()));
+        let (_, counts) = crate::perf::measure(|| {
+            spawn_due_probes(&group, &pool, &logger, std::time::Duration::from_secs(1))
+        });
+        assert_eq!(counts.requested_bytes, 0);
+    }
 
     #[test]
     fn perf208_gate_label_component() {
