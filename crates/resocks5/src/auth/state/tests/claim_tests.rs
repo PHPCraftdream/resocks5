@@ -19,7 +19,13 @@ fn disk_hash(path: &str, name: &str) -> String {
 
 fn memory_hash(state: &AuthState, name: &str) -> String {
     let users = state.users.read().unwrap();
-    users.iter().find(|u| u.name == name).unwrap().hash.clone()
+    users
+        .iter()
+        .find(|u| u.user.name == name)
+        .unwrap()
+        .user
+        .hash
+        .clone()
 }
 
 fn cleanup(path: &str) {

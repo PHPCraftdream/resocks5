@@ -55,7 +55,7 @@ impl SecretStore for PeerStore {
         if !self.auth.client_ip_allowed(user, self.peer_ip) {
             return None;
         }
-        self.auth.lookup_secret(user)
+        self.auth.lookup_secret(user).as_deref().cloned()
     }
 
     async fn claim(&self, user: &str, secret: UserSecret) -> bool {
@@ -85,14 +85,7 @@ impl SecretStore for PeerStore {
         } else {
             None
         };
-        let tag = self.auth.password_cache.tag(user, password);
-        if let Some(StoredUser::Secret(secret)) = &stored {
-            let k_tag = self.auth.password_cache.tag_of(secret.key());
-            if self.auth.password_cache.lookup(&tag, &k_tag) {
-                return PasswordCheck::Accepted;
-            }
-        }
-        match stored {
+        match stored.as_deref() {
             // Unknown, disabled, filtered or unusable: derive nothing.
             None => {
                 tokio::time::sleep(UNKNOWN_USER_DELAY).await;
@@ -101,14 +94,16 @@ impl SecretStore for PeerStore {
             // First login: enroll a fresh secret at the app's cost policy.
             // Never cached.
             Some(StoredUser::Init) => {
-                let Some(_permit) = self.auth.limiter.acquire().await else {
+                let Some(permit) = self.auth.limiter.acquire().await else {
                     return PasswordCheck::Rejected;
                 };
                 let pw = Zeroizing::new(password.to_string());
                 let floor = self.auth.enrollment_floor;
-                let derived =
-                    tokio::task::spawn_blocking(move || UserSecret::from_password(&pw, floor))
-                        .await;
+                let derived = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    UserSecret::from_password(&pw, floor)
+                })
+                .await;
                 match derived {
                     Ok(Ok(secret)) => {
                         if self.auth.claim_secret(user, secret).await {
@@ -123,7 +118,12 @@ impl SecretStore for PeerStore {
             // Enrolled user: derive on the blocking pool, compare
             // constant-time; a success is cached, a failure is not.
             Some(StoredUser::Secret(secret)) => {
-                let Some(_permit) = self.auth.limiter.acquire().await else {
+                let tag = self.auth.password_cache.tag(user, password);
+                let k_tag = self.auth.password_cache.tag_of(secret.key());
+                if self.auth.password_cache.lookup(&tag, &k_tag) {
+                    return PasswordCheck::Accepted;
+                }
+                let Some(permit) = self.auth.limiter.acquire().await else {
                     return PasswordCheck::Rejected;
                 };
                 #[cfg(test)]
@@ -133,11 +133,13 @@ impl SecretStore for PeerStore {
                 let pw = Zeroizing::new(password.as_bytes().to_vec());
                 let salt = secret.salt.clone();
                 let params = secret.params;
-                let derived =
-                    tokio::task::spawn_blocking(move || derive_key(&pw, &salt, &params)).await;
+                let derived = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    derive_key(&pw, &salt, &params)
+                })
+                .await;
                 match derived {
                     Ok(Ok(derived)) if bool::from(derived.ct_eq(secret.key())) => {
-                        let k_tag = self.auth.password_cache.tag_of(secret.key());
                         self.auth.password_cache.insert(tag, k_tag);
                         PasswordCheck::Accepted
                     }

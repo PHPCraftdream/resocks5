@@ -114,6 +114,20 @@ pub struct DerivationLimiter {
 #[derive(Debug)]
 pub struct DerivationPermit(#[allow(dead_code)] tokio::sync::OwnedSemaphorePermit);
 
+impl DerivationPermit {
+    // Cancellation detaches a running blocking job; only that job can free its slot.
+    pub(super) async fn run<T: Send + 'static>(
+        self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, tokio::task::JoinError> {
+        tokio::task::spawn_blocking(move || {
+            let _permit = self;
+            work()
+        })
+        .await
+    }
+}
+
 impl DerivationLimiter {
     /// A limiter allowing `capacity` concurrent derivations (at least 1).
     pub fn new(capacity: usize) -> Self {
@@ -271,5 +285,29 @@ impl UserSecret {
 impl std::fmt::Debug for UserSecret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("UserSecret { .. }")
+    }
+}
+
+#[cfg(test)]
+mod permit_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelling_waiter_keeps_slot_until_worker_returns() {
+        let limiter = DerivationLimiter::new(1);
+        let permit = limiter.acquire().await.unwrap();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::sync_channel(1);
+        let waiter = tokio::spawn(permit.run(move || {
+            started.send(()).unwrap();
+            wait.recv().unwrap();
+        }));
+        ready.await.unwrap();
+        waiter.abort();
+        assert!(waiter.await.unwrap_err().is_cancelled());
+        let available = limiter.available();
+        release.send(()).unwrap();
+        assert_eq!(available, 0);
+        assert!(limiter.acquire().await.is_some());
     }
 }

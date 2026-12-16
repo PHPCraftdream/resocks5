@@ -8,7 +8,7 @@
 //! even before the TTL does. The tags are useless without the master key,
 //! which lives only in this process's memory.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -31,13 +31,15 @@ struct Entry {
     k_tag: Tag,
     /// Async-side insert time plus the TTL.
     expires: Instant,
+    generation: u64,
 }
 
 #[derive(Default)]
 struct Inner {
     map: HashMap<Tag, Entry>,
-    /// Insertion order for FIFO eviction; may briefly hold stale tags.
-    order: VecDeque<Tag>,
+    // Fixed TTL: expiry order is FIFO; generation breaks clock ties.
+    order: BTreeSet<(Instant, u64, Tag)>,
+    generation: u64,
 }
 
 /// Bounded TTL cache of verified clear-text credentials, keyed by
@@ -58,31 +60,25 @@ impl PasswordCache {
         })
     }
 
-    fn mac(&self, message: &[u8]) -> Tag {
+    fn mac(&self, parts: &[&[u8]]) -> Tag {
         let mut mac = HmacSha256::new_from_slice(self.master.as_slice())
             .expect("a 32-byte key is valid for HMAC-SHA256");
-        mac.update(message);
+        for part in parts {
+            mac.update(part);
+        }
         mac.finalize().into_bytes().into()
     }
 
     /// Cache key for a (user, password) pair: `HMAC(master, "pw" || user ||
     /// 0x00 || password)`.
     pub(super) fn tag(&self, user: &str, password: &str) -> Tag {
-        let mut message = Vec::with_capacity(2 + user.len() + password.len());
-        message.extend_from_slice(b"pw");
-        message.extend_from_slice(user.as_bytes());
-        message.push(0);
-        message.extend_from_slice(password.as_bytes());
-        self.mac(&message)
+        self.mac(&[b"pw", user.as_bytes(), &[0], password.as_bytes()])
     }
 
     /// Validator for a stored secret's key: `HMAC(master, "K" || k)`. A hit
     /// requires this to match, so a changed stored secret invalidates.
     pub(super) fn tag_of(&self, k: &[u8]) -> Tag {
-        let mut message = Vec::with_capacity(1 + k.len());
-        message.push(b'K');
-        message.extend_from_slice(k);
-        self.mac(&message)
+        self.mac(&[b"K", k])
     }
 
     /// `true` when `tag` names a live entry whose stored-secret tag is
@@ -97,6 +93,8 @@ impl PasswordCache {
             return false;
         }
         if entry.expires <= Instant::now() {
+            let record = (entry.expires, entry.generation, *tag);
+            inner.order.remove(&record);
             inner.map.remove(tag);
             return false;
         }
@@ -107,31 +105,34 @@ impl PasswordCache {
     /// then evict the oldest until under the cap.
     pub(super) fn insert(&self, tag: Tag, k_tag: Tag) {
         let mut guard = self.inner.lock().expect("password cache poisoned");
-        let Inner { map, order } = &mut *guard;
-        order.push_back(tag);
+        let Inner {
+            map,
+            order,
+            generation,
+        } = &mut *guard;
+        let now = Instant::now();
+        if let Some(old) = map.remove(&tag) {
+            order.remove(&(old.expires, old.generation, tag));
+        }
+        while order
+            .first()
+            .is_some_and(|(deadline, _, _)| *deadline <= now || map.len() >= PASSWORD_CACHE_CAP)
+        {
+            let (_, _, oldest) = order.pop_first().expect("nonempty expiry index");
+            map.remove(&oldest);
+        }
+        let expires = now + PASSWORD_CACHE_TTL;
+        let id = *generation;
+        *generation = generation.wrapping_add(1);
+        order.insert((expires, id, tag));
         map.insert(
             tag,
             Entry {
                 k_tag,
-                expires: Instant::now() + PASSWORD_CACHE_TTL,
+                expires,
+                generation: id,
             },
         );
-        if map.len() > PASSWORD_CACHE_CAP {
-            let now = Instant::now();
-            order.retain(|t| {
-                let keep = map.get(t).is_some_and(|e| e.expires > now);
-                if !keep {
-                    map.remove(t);
-                }
-                keep
-            });
-            while map.len() > PASSWORD_CACHE_CAP {
-                let Some(oldest) = order.pop_front() else {
-                    break;
-                };
-                map.remove(&oldest);
-            }
-        }
     }
 
     /// Test-only: insert a dummy entry under `tag` through the real insert
@@ -218,5 +219,56 @@ mod tests {
         assert!(cache.lookup(&tag, &k_tag), "live entry is a hit");
         tokio::time::advance(PASSWORD_CACHE_TTL + Duration::from_secs(1)).await;
         assert!(!cache.lookup(&tag, &k_tag), "expired entry is a miss");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repeated_refresh_and_expiry_keep_one_order_record_per_entry() {
+        let cache = PasswordCache::generate().unwrap();
+        let tag = distinct_tag(1);
+        for _ in 0..4 {
+            cache.insert(tag, [1; 32]);
+            cache.insert(tag, [2; 32]);
+            assert_eq!(cache.inner.lock().unwrap().order.len(), 1);
+            assert!(!cache.lookup(&tag, &[1; 32]));
+            assert!(cache.lookup(&tag, &[2; 32]));
+            tokio::time::advance(PASSWORD_CACHE_TTL).await;
+            assert!(!cache.lookup(&tag, &[2; 32]));
+            assert!(cache.inner.lock().unwrap().order.is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refreshed_tag_is_not_evicted_by_its_old_position() {
+        let cache = PasswordCache::generate().unwrap();
+        for i in 0..PASSWORD_CACHE_CAP {
+            cache.insert_dummy(distinct_tag(i));
+        }
+        cache.insert_dummy(distinct_tag(0));
+        cache.insert_dummy(distinct_tag(PASSWORD_CACHE_CAP));
+        assert!(cache.contains(&distinct_tag(0)));
+        assert!(!cache.contains(&distinct_tag(1)));
+        assert_eq!(cache.inner.lock().unwrap().order.len(), PASSWORD_CACHE_CAP);
+    }
+
+    #[test]
+    fn streaming_tags_match_the_original_byte_sequences() {
+        let cache = PasswordCache::generate().unwrap();
+        let reference = |bytes: &[u8]| -> Tag {
+            let mut mac = HmacSha256::new_from_slice(cache.master.as_slice()).unwrap();
+            mac.update(bytes);
+            mac.finalize().into_bytes().into()
+        };
+        assert_eq!(cache.tag("alice", "p:ass"), reference(b"pwalice\0p:ass"));
+        assert_eq!(cache.tag_of(b"key"), reference(b"Kkey"));
+    }
+
+    #[cfg(feature = "test-instrumentation")]
+    #[test]
+    fn perf208_password_tags_do_not_allocate_message_buffers() {
+        let cache = PasswordCache::generate().unwrap();
+        let password = "p".repeat(255);
+        let (_, counts) =
+            crate::perf::measure(|| (cache.tag("alice", &password), cache.tag_of(&[7; 32])));
+        assert_eq!(counts.requested_bytes, 0);
     }
 }

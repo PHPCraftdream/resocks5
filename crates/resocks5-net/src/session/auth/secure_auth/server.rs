@@ -101,11 +101,9 @@ pub trait SecretStore: Send + Sync {
                         // Limiter saturated: refuse without deriving.
                         return PasswordCheck::Rejected;
                     };
-                    let derived = tokio::task::spawn_blocking(move || {
-                        derive_key(password.as_bytes(), &secret.salt, &secret.params)
-                    })
-                    .await;
-                    drop(permit);
+                    let derived = permit
+                        .run(move || derive_key(password.as_bytes(), &secret.salt, &secret.params))
+                        .await;
                     match derived {
                         Ok(Ok(key)) if bool::from(key.as_slice().ct_eq(stored.as_slice())) => {
                             PasswordCheck::Accepted
@@ -118,11 +116,9 @@ pub trait SecretStore: Send + Sync {
                     let Some(permit) = self.derivation_limiter().acquire().await else {
                         return PasswordCheck::Rejected;
                     };
-                    let secret = tokio::task::spawn_blocking(move || {
-                        UserSecret::from_password(&password, floor)
-                    })
-                    .await;
-                    drop(permit);
+                    let secret = permit
+                        .run(move || UserSecret::from_password(&password, floor))
+                        .await;
                     match secret {
                         Ok(Ok(secret)) => {
                             if self.claim(&user, secret).await {

@@ -1,7 +1,8 @@
 //! The client side of the exchange.
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -47,12 +48,37 @@ impl Clone for SecureCredentials {
 
 /// Derived keys of live credentials, by credentials id. Bounded; entries go
 /// when their credentials are dropped.
-static KEY_CACHE: Mutex<Vec<Cached>> = Mutex::new(Vec::new());
+static KEY_CACHE: LazyLock<Mutex<KeyCache>> = LazyLock::new(Mutex::default);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 const KEY_CACHE_CAP: usize = 1024;
 
+#[derive(Default)]
+struct KeyCache {
+    entries: HashMap<u64, (u64, Box<Cached>)>,
+    fifo: BTreeSet<(u64, u64)>,
+    sequence: u64,
+}
+
+impl KeyCache {
+    fn remove(&mut self, owner: u64) {
+        if let Some((sequence, _)) = self.entries.remove(&owner) {
+            self.fifo.remove(&(sequence, owner));
+        }
+    }
+
+    fn insert(&mut self, owner: u64, cached: Box<Cached>) {
+        self.remove(owner);
+        if self.entries.len() >= KEY_CACHE_CAP {
+            let (_, oldest) = self.fifo.pop_first().expect("nonempty key cache");
+            self.entries.remove(&oldest);
+        }
+        self.fifo.insert((self.sequence, owner));
+        self.entries.insert(owner, (self.sequence, cached));
+        self.sequence = self.sequence.wrapping_add(1);
+    }
+}
+
 struct Cached {
-    owner: u64,
     salt: Vec<u8>,
     params: KdfParams,
     key: Zeroizing<[u8; KEY_LEN]>,
@@ -131,25 +157,20 @@ impl SecureCredentials {
     /// Whether a derived key is already cached.
     #[cfg(test)]
     pub(crate) fn is_cached(&self) -> bool {
-        KEY_CACHE
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|cached| cached.owner == self.id)
+        KEY_CACHE.lock().unwrap().entries.contains_key(&self.id)
     }
 
     fn remember(&self, salt: &[u8], params: KdfParams, key: &[u8; KEY_LEN]) {
-        let mut cache = KEY_CACHE.lock().expect("key cache poisoned");
-        cache.retain(|cached| cached.owner != self.id);
-        if cache.len() >= KEY_CACHE_CAP {
-            cache.remove(0);
-        }
-        cache.push(Cached {
-            owner: self.id,
+        // Keep key storage stable across hash table growth.
+        let cached = Box::new(Cached {
             salt: salt.to_vec(),
             params,
             key: Zeroizing::new(*key),
         });
+        KEY_CACHE
+            .lock()
+            .expect("key cache poisoned")
+            .insert(self.id, cached);
     }
 
     /// The key for `salt`/`params`: the cached one, or derived (on the blocking
@@ -162,26 +183,25 @@ impl SecureCredentials {
         salt: &[u8],
         params: &KdfParams,
     ) -> Result<Zeroizing<[u8; KEY_LEN]>, SecureAuthError> {
-        if let Some(cached) = KEY_CACHE
+        if let Some((_, cached)) = KEY_CACHE
             .lock()
             .expect("key cache poisoned")
-            .iter()
-            .find(|cached| cached.owner == self.id)
+            .entries
+            .get(&self.id)
         {
             if cached.salt == salt && cached.params == *params {
                 return Ok(cached.key.clone());
             }
         }
-        let Some(_permit) = super::kdf::client_limiter().acquire().await else {
+        let Some(permit) = super::kdf::client_limiter().acquire().await else {
             return Err(SecureAuthError::Kdf);
         };
         let password = Zeroizing::new(self.password.as_bytes().to_vec());
         let (salt_owned, params_owned) = (salt.to_vec(), *params);
-        let key =
-            tokio::task::spawn_blocking(move || derive_key(&password, &salt_owned, &params_owned))
-                .await
-                .map_err(|_| SecureAuthError::Kdf)??;
-        drop(_permit);
+        let key = permit
+            .run(move || derive_key(&password, &salt_owned, &params_owned))
+            .await
+            .map_err(|_| SecureAuthError::Kdf)??;
         self.remember(salt, *params, &key);
         Ok(key)
     }
@@ -190,7 +210,7 @@ impl SecureCredentials {
 impl Drop for SecureCredentials {
     fn drop(&mut self) {
         if let Ok(mut cache) = KEY_CACHE.lock() {
-            cache.retain(|cached| cached.owner != self.id);
+            cache.remove(self.id);
         }
     }
 }
@@ -337,15 +357,15 @@ where
     // A fresh salt and the key, on the blocking pool (Argon2id). Like the
     // login derivation, this holds one process-wide permit; a saturated
     // limiter fails the enrollment instead of queueing.
-    let Some(_permit) = super::kdf::client_limiter().acquire().await else {
+    let Some(permit) = super::kdf::client_limiter().acquire().await else {
         return Err(SecureAuthError::Kdf);
     };
     let password = Zeroizing::new(credentials.password.to_string());
     let params = credentials.enrollment_kdf;
-    let secret = tokio::task::spawn_blocking(move || UserSecret::from_password(&password, params))
+    let secret = permit
+        .run(move || UserSecret::from_password(&password, params))
         .await
         .map_err(|_| SecureAuthError::Kdf)??;
-    drop(_permit);
     let sealed = init::seal(
         &secret,
         shared.as_bytes(),
@@ -385,4 +405,28 @@ where
     // The enrolled key serves the following logins without a new derivation.
     credentials.remember(&secret.salt, secret.params, secret.key());
     Ok(())
+}
+
+#[test]
+fn key_cache_refresh_and_remove_keep_fifo_bounded() {
+    let mut cache = KeyCache::default();
+    let entry = || {
+        Box::new(Cached {
+            salt: vec![0; 8],
+            params: KdfParams::MIN,
+            key: Zeroizing::new([0; KEY_LEN]),
+        })
+    };
+    for id in 0..KEY_CACHE_CAP as u64 {
+        cache.insert(id, entry());
+    }
+    cache.insert(0, entry());
+    cache.insert(KEY_CACHE_CAP as u64, entry());
+    assert_eq!(cache.entries.len(), KEY_CACHE_CAP);
+    assert_eq!(cache.fifo.len(), KEY_CACHE_CAP);
+    assert!(cache.entries.contains_key(&0));
+    assert!(!cache.entries.contains_key(&1));
+    cache.remove(0);
+    assert_eq!(cache.entries.len(), KEY_CACHE_CAP - 1);
+    assert_eq!(cache.fifo.len(), KEY_CACHE_CAP - 1);
 }

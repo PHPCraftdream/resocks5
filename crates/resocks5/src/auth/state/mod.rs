@@ -19,6 +19,40 @@ pub use store::PeerStore;
 #[cfg(test)]
 mod tests;
 
+// Publish the serialized and parsed forms under one write lock.
+struct Account {
+    user: User,
+    secret: Option<Arc<StoredUser>>,
+}
+
+impl Account {
+    fn new(user: User, path: &str) -> Self {
+        let secret = if user.is_enabled {
+            match Self::decode(&user.hash) {
+                Ok(secret) => Some(secret),
+                Err(reason) => {
+                    eprintln!("{path}: user {:?}: {reason}", user.name);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        Self { user, secret }
+    }
+
+    fn decode(hash: &str) -> Result<Arc<StoredUser>, String> {
+        if hash == INIT_HASH {
+            return Ok(Arc::new(StoredUser::Init));
+        }
+        parse_secret(hash)
+            .map(|secret| Arc::new(StoredUser::Secret(secret)))
+            .map_err(|e| {
+                format!("stored hash unusable ({e}); reset it with `resocks5 users set-password`")
+            })
+    }
+}
+
 struct UserEntry {
     index: usize,
     enabled: bool,
@@ -50,7 +84,7 @@ struct UserEntry {
 pub struct AuthState {
     /// `RwLock`: enrollment is the only writer, lookups read in parallel.
     /// Guards are held only briefly; persistence runs outside them.
-    users: RwLock<Vec<User>>,
+    users: RwLock<Vec<Account>>,
     /// Serialises enrollments within this process, across the re-check,
     /// the persist and the publish. The cross-process `UsersFileLock`
     /// inside `persist_claim` serialises against other processes. A std
@@ -121,11 +155,17 @@ impl AuthState {
                 allowed,
             });
         }
-        warn_unusable_secrets(&users.users, &users_path);
         let password_cache = password_cache::PasswordCache::generate()
             .map_err(|e| anyhow!("password cache master key: {e}"))?;
         Ok(Self {
-            users: RwLock::new(users.users.clone()),
+            users: RwLock::new(
+                users
+                    .users
+                    .iter()
+                    .cloned()
+                    .map(|user| Account::new(user, &users_path))
+                    .collect(),
+            ),
             claim_lock: Mutex::new(()),
             entries,
             claim_slots: Arc::new(Semaphore::new(2)),
@@ -197,31 +237,16 @@ impl AuthState {
     /// What is stored for `name`: its secret, `Init` while unclaimed, or
     /// `None` for an unknown or disabled user or an unusable stored value
     /// (answered with the decoy).
-    pub(crate) fn lookup_secret(&self, name: &str) -> Option<StoredUser> {
+    fn lookup_secret(&self, name: &str) -> Option<Arc<StoredUser>> {
         let entry = self.entries.get(name).filter(|u| u.enabled)?;
         let users = self.users.read().expect("users RwLock poisoned");
-        let hash = &users[entry.index].hash;
-        if hash == INIT_HASH {
-            return Some(StoredUser::Init);
-        }
-        parse_secret(hash).ok().map(StoredUser::Secret)
+        users[entry.index].secret.clone()
     }
-}
 
-/// Why an enabled user's stored value is not usable by any client: it does
-/// not parse as an Argon2id secret. Any cost is accepted — existing secrets
-/// keep the parameters stored with them. Names only, never the values.
-pub(crate) fn unusable_secret_reason(hash: &str) -> Option<String> {
-    parse_secret(hash)
-        .err()
-        .map(|e| format!("stored hash unusable ({e}); reset it with `resocks5 user set-password`"))
-}
-
-/// Startup notice for accounts no client can log in to.
-fn warn_unusable_secrets(users: &[User], users_path: &str) {
-    for user in users.iter().filter(|u| u.is_enabled && u.hash != INIT_HASH) {
-        if let Some(reason) = unusable_secret_reason(&user.hash) {
-            eprintln!("{users_path}: user {:?}: {reason}", user.name);
-        }
+    fn publish_hash(&self, index: usize, hash: String) {
+        let secret = Account::decode(&hash).ok();
+        let mut users = self.users.write().expect("users RwLock poisoned");
+        users[index].user.hash = hash;
+        users[index].secret = secret;
     }
 }

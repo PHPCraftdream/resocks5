@@ -72,7 +72,7 @@ async fn changing_the_stored_secret_invalidates_the_cache() {
     crate::config::users_file::write_atomic(Path::new(&path), &cfg).unwrap();
     // Mirror the disk change into the startup snapshot (what a restart
     // would load): the stored secret the cache validates against changes.
-    *state.users.write().expect("users RwLock poisoned") = cfg.users;
+    state.publish_hash(0, cfg.users.remove(0).hash);
     // The old password's entry now fails the stored-secret tag match: a
     // real derive runs and the comparison against the NEW key fails.
     assert!(matches!(
@@ -145,4 +145,19 @@ fn the_cache_is_bounded_and_evicts_oldest() {
         }),
         "newest kept"
     );
+}
+
+#[test]
+fn snapshot_reuses_parsed_secret_and_replaces_it_with_the_hash() {
+    let state = build_state(vec![make_user("alice", "pw", true)], false);
+    let first = state.lookup_secret("alice").unwrap();
+    let again = state.lookup_secret("alice").unwrap();
+    assert!(Arc::ptr_eq(&first, &again));
+    state.publish_hash(0, "unusable".into());
+    assert!(state.lookup_secret("alice").is_none());
+    state.publish_hash(0, INIT_HASH.into());
+    assert!(matches!(
+        state.lookup_secret("alice").as_deref(),
+        Some(StoredUser::Init)
+    ));
 }

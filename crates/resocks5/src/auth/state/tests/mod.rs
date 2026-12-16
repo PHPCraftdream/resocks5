@@ -384,7 +384,7 @@ fn phc_at(params: resocks5_net::secure_auth::KdfParams) -> String {
 /// Stored secrets of ANY cost load and stay silent at startup: a 0.4.x-era
 /// `m=5120,t=2,p=1`, the OWASP `m=19456,t=2,p=1`, and a cheap tuned one; only
 /// a value that does not parse warns. Mutation: reintroducing a cost floor
-/// in `unusable_secret_reason` makes the cheap or old hash warn.
+/// in `Account::decode` makes the cheap or old hash warn.
 #[test]
 fn stored_secrets_of_any_cost_load_without_a_warning() {
     use resocks5_net::secure_auth::KdfParams;
@@ -404,8 +404,8 @@ fn stored_secrets_of_any_cost_load_without_a_warning() {
         let hash = phc_at(params);
         let secret = crate::auth::secret::parse_secret(&hash).unwrap();
         assert_eq!(secret.params, params);
-        assert_eq!(super::unusable_secret_reason(&hash), None, "{params:?}");
+        assert_eq!(Account::decode(&hash).err(), None, "{params:?}");
     }
-    let reason = super::unusable_secret_reason("not-a-secret").expect("garbage must warn");
+    let reason = Account::decode("not-a-secret").expect_err("garbage must warn");
     assert!(reason.contains("unusable"), "{reason}");
 }

@@ -66,7 +66,13 @@ impl AuthState {
         let fallback_users = if Path::new(&self.users_path).exists() {
             None
         } else {
-            let mut snapshot = self.users.read().expect("users RwLock poisoned").clone();
+            let mut snapshot: Vec<_> = self
+                .users
+                .read()
+                .expect("users RwLock poisoned")
+                .iter()
+                .map(|account| account.user.clone())
+                .collect();
             snapshot[index].hash = stored.clone();
             Some(snapshot)
         };
@@ -74,13 +80,13 @@ impl AuthState {
         // snapshot: a CLI process may have edited the file since.
         match persist_claim(Path::new(&self.users_path), name, &stored, fallback_users) {
             ClaimPersist::Written => {
-                self.users.write().expect("users RwLock poisoned")[index].hash = stored;
+                self.publish_hash(index, stored);
                 true
             }
             ClaimPersist::DiskHashChanged(disk_hash) => {
                 // A secret landed on disk meanwhile (a concurrent CLI edit or
                 // another server process): disk wins, adopt it.
-                self.users.write().expect("users RwLock poisoned")[index].hash = disk_hash;
+                self.publish_hash(index, disk_hash);
                 false
             }
             ClaimPersist::Failed(e) => {
@@ -94,7 +100,10 @@ impl AuthState {
     }
 
     fn is_unclaimed(&self, index: usize) -> bool {
-        self.users.read().expect("users RwLock poisoned")[index].hash == INIT_HASH
+        self.users.read().expect("users RwLock poisoned")[index]
+            .user
+            .hash
+            == INIT_HASH
     }
 }
 
