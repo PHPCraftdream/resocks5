@@ -110,10 +110,7 @@ impl ConnectError {
             return false;
         }
         // Our own configuration, not the upstream's behaviour.
-        if matches!(self, ConnectError::CleartextCredentialsRefused) {
-            return false;
-        }
-        true
+        !matches!(self, ConnectError::CleartextCredentialsRefused)
     }
 }
 
