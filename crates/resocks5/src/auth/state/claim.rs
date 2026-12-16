@@ -7,7 +7,7 @@ use resocks5_net::secure_auth::UserSecret;
 use super::AuthState;
 use crate::auth::secret::{encode_secret, parse_secret};
 use crate::config::users_file::{write_atomic, UsersFileLock};
-use crate::config::{User, UsersConfig};
+use crate::config::{User, UserEdit, UsersConfig};
 
 /// Sentinel value placed in a `User.hash` to indicate that the secret has
 /// not been chosen yet — the first enrolling client sets it. Anything else
@@ -143,16 +143,17 @@ pub(super) fn persist_claim(
         };
     }
 
-    let mut disk: UsersConfig = match ktav::from_file(path) {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            return ClaimPersist::Failed(
-                anyhow::Error::new(e).context(format!("read {}", path.display())),
-            )
-        }
+    let (source, mut disk) = match UsersConfig::read_source(path) {
+        Ok(snapshot) => snapshot,
+        Err(e) => return ClaimPersist::Failed(e),
     };
 
-    let Some(user) = disk.users.iter_mut().find(|u| u.name == name) else {
+    let Some((index, user)) = disk
+        .users
+        .iter_mut()
+        .enumerate()
+        .find(|(_, u)| u.name == name)
+    else {
         return ClaimPersist::Failed(anyhow!(
             "user '{}' no longer exists in {} — removed by a concurrent CLI edit, \
              not re-adding it",
@@ -166,7 +167,7 @@ pub(super) fn persist_claim(
     }
 
     user.hash = stored.to_string();
-    match write_atomic(path, &disk) {
+    match UserEdit::Hash(index).persist(path, &source, &disk) {
         Ok(()) => ClaimPersist::Written,
         Err(e) => ClaimPersist::Failed(e),
     }

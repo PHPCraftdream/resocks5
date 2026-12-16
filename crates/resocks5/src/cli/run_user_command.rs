@@ -6,8 +6,8 @@ use resocks5_net::secure_auth::KdfParams;
 
 use crate::auth;
 use crate::cli::UserAction;
-use crate::config::users_file::{write_atomic, UsersFileLock};
-use crate::config::{self, User, UsersConfig};
+use crate::config::users_file::UsersFileLock;
+use crate::config::{self, User, UserEdit, UsersConfig};
 
 /// One logical change to the users file. Built against the state loaded
 /// at startup, but applied against the CURRENT on-disk state at commit
@@ -194,38 +194,43 @@ fn commit_op_to(path: &Path, op: &UserOp) -> Result<()> {
 /// is applied to what the file actually contains right now.
 fn commit_op_locked(path: &Path, op: &UserOp) -> Result<()> {
     let _lock = UsersFileLock::acquire(path).with_context(|| format!("lock {}", path.display()))?;
-    let mut fresh: UsersConfig =
-        ktav::from_file(path).with_context(|| format!("read {}", path.display()))?;
-    apply_op(op, &mut fresh)?;
-    write_atomic(path, &fresh)?;
-    Ok(())
+    let (source, mut fresh) = UsersConfig::read_source(path)?;
+    let edit = apply_op(op, &mut fresh)?;
+    edit.persist(path, &source, &fresh)
 }
 
 /// Apply one operation to an in-memory users list, validating against
 /// THAT list (the fresh on-disk state at commit time).
-fn apply_op(op: &UserOp, users: &mut UsersConfig) -> Result<()> {
+fn apply_op(op: &UserOp, users: &mut UsersConfig) -> Result<UserEdit> {
     match op {
         UserOp::Add(user) | UserOp::AddInit(user) => {
             if users.users.iter().any(|u| u.name == user.name) {
                 bail!("user '{}' already exists", user.name);
             }
             users.users.push(user.clone());
+            Ok(UserEdit::Append)
         }
         UserOp::SetPassword { name, hash } => {
-            find_user_mut(users, name)?.hash = hash.clone();
+            let pos = user_position(users, name)?;
+            users.users[pos].hash = hash.clone();
+            Ok(UserEdit::Hash(pos))
         }
         UserOp::Remove { name } => {
             let pos = user_position(users, name)?;
             users.users.remove(pos);
+            Ok(UserEdit::Remove(pos))
         }
         UserOp::SetEnabled { name, enabled } => {
-            find_user_mut(users, name)?.is_enabled = *enabled;
+            let pos = user_position(users, name)?;
+            users.users[pos].is_enabled = *enabled;
+            Ok(UserEdit::Enabled(pos))
         }
         UserOp::SetDirect { name, direct } => {
-            find_user_mut(users, name)?.direct = *direct;
+            let pos = user_position(users, name)?;
+            users.users[pos].direct = *direct;
+            Ok(UserEdit::Direct(pos))
         }
     }
-    Ok(())
 }
 
 /// Success messages, printed only after the change is actually on disk.
@@ -256,14 +261,6 @@ fn find_user<'a>(users: &'a UsersConfig, name: &str) -> Result<&'a User> {
     users
         .users
         .iter()
-        .find(|u| u.name == name)
-        .ok_or_else(|| anyhow!("user '{}' not found", name))
-}
-
-fn find_user_mut<'a>(users: &'a mut UsersConfig, name: &str) -> Result<&'a mut User> {
-    users
-        .users
-        .iter_mut()
         .find(|u| u.name == name)
         .ok_or_else(|| anyhow!("user '{}' not found", name))
 }
@@ -334,6 +331,7 @@ mod tests {
     use std::time::Duration;
 
     use crate::config::load_or_init::load_or_init_users_at;
+    use crate::config::users_file::write_atomic;
 
     fn fresh() -> UsersConfig {
         UsersConfig { users: vec![] }
@@ -608,6 +606,191 @@ mod tests {
     }
 
     // ─── commit-time merge with on-disk state (R13, CLI side) ───────
+
+    #[test]
+    fn commit_edits_only_the_selected_field_in_the_current_source() {
+        let dir = unique_cli_dir();
+        let path = dir.join(config::USERS_PATH);
+        let source = concat!(
+            "\u{feff}## local policy\r\nextra: 0x10\r\nusers: [\r\n",
+            "    {name: other, hash: init}\r\n",
+            "    ## retain this account note\r\n",
+            "    {name: a.b, hash: init, direct: false, future: keep}\r\n",
+            "]\r\n## no final newline"
+        );
+        std::fs::write(&path, source).unwrap();
+        let name = "a.b".to_owned();
+        commit_op_locked(
+            &path,
+            &UserOp::SetDirect {
+                name: name.clone(),
+                direct: true,
+            },
+        )
+        .unwrap();
+        let expected = source.replace("direct: false", "direct: true");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        commit_op_locked(
+            &path,
+            &UserOp::SetPassword {
+                name: name.clone(),
+                hash: "new-key".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            expected.replace("a.b, hash: init", "a.b, hash: new-key")
+        );
+        commit_op_locked(
+            &path,
+            &UserOp::SetEnabled {
+                name,
+                enabled: false,
+            },
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("\u{feff}## local policy\r\nextra: 0x10\r\n"));
+        assert!(text.contains("## retain this account note\r\n"));
+        assert!(text.contains("future: keep"));
+        assert!(text.ends_with("## no final newline"));
+        let config: UsersConfig = ktav::from_str(&text).unwrap();
+        assert_eq!(config.users[0].hash, "init");
+        assert!(!config.users[1].is_enabled);
+        assert!(config.users[1].direct);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn add_and_remove_preserve_unmodeled_settings() {
+        let dir = unique_cli_dir();
+        let path = dir.join(config::USERS_PATH);
+        for users in [
+            "",
+            "users: []\n",
+            "users: [{name: first, hash: init, extension: keep}]\n",
+        ] {
+            let source = format!("## heading\nother: 0x10\n{users}");
+            std::fs::write(&path, &source).unwrap();
+            let op = UserOp::AddInit(user_with_hash("second", "init"));
+            commit_op_locked(&path, &op).unwrap();
+            let added: UsersConfig = ktav::from_file(&path).unwrap();
+            assert_eq!(added.users.last().unwrap().name, "second");
+            commit_op_locked(
+                &path,
+                &UserOp::Remove {
+                    name: "second".into(),
+                },
+            )
+            .unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.starts_with("## heading\nother: 0x10\n"));
+            let remaining: UsersConfig = ktav::from_str(&text).unwrap();
+            if users.contains("first") {
+                assert_eq!(remaining.users.len(), 1);
+                assert_eq!(remaining.users[0].name, "first");
+                assert!(text.contains("extension: keep"));
+            } else {
+                assert!(remaining.users.is_empty());
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unsupported_structural_edits_do_not_discard_comments_or_leak_source() {
+        let dir = unique_cli_dir();
+        let path = dir.join(config::USERS_PATH);
+        let source = "users: [\n    {\n        ## operator note\n        name: alice\n        hash: private-marker\n    }\n]\n";
+        std::fs::write(&path, source).unwrap();
+        for op in [
+            UserOp::Remove {
+                name: "alice".into(),
+            },
+            UserOp::Add(user_with_hash("bob", "new-marker")),
+        ] {
+            let error = commit_op_locked(&path, &op).unwrap_err();
+            let message = format!("{error:#}");
+            assert!(message.contains("losslessly"));
+            assert!(!message.contains("private-marker"));
+            assert!(!message.contains("new-marker"));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn routing_edits_target_the_first_duplicate_and_preserve_the_second() {
+        let dir = unique_cli_dir();
+        let path = dir.join(config::USERS_PATH);
+        let tail = "    ## second account\n    {name: same, hash: second, direct: false}\n]\n";
+        let source = format!("users: [\n    {{name: same, hash: first}}\n{tail}");
+        std::fs::write(&path, source).unwrap();
+        for direct in [true, false] {
+            let op = UserOp::SetDirect {
+                name: "same".into(),
+                direct,
+            };
+            commit_op_locked(&path, &op).unwrap();
+            let edited = std::fs::read_to_string(&path).unwrap();
+            assert!(edited.ends_with(tail));
+            let parsed: UsersConfig = ktav::from_str(&edited).unwrap();
+            assert_eq!(parsed.users.len(), 2);
+            assert_eq!(parsed.users[0].direct, direct);
+            assert!(!parsed.users[1].direct);
+            commit_op_locked(&path, &op).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_or_stale_source_cannot_be_overwritten_by_a_cli_edit() {
+        let dir = unique_cli_dir();
+        let path = dir.join(config::USERS_PATH);
+        let op = UserOp::SetPassword {
+            name: "alice".into(),
+            hash: "new-marker".into(),
+        };
+        for source in [
+            "users: [{name: alice, hash: private-marker}\n",
+            "users: [{name: alice}]\n",
+            "users: [{name: bob, hash: private-marker}]\n",
+        ] {
+            std::fs::write(&path, source).unwrap();
+            let err = commit_op_locked(&path, &op).unwrap_err();
+            let message = format!("{err:#}");
+            assert!(!message.contains("private-marker"));
+            assert!(!message.contains("new-marker"));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_cli_edit_preserves_source_and_recovery_file() {
+        let dir = unique_cli_dir();
+        let path = dir.join(config::USERS_PATH);
+        let tmp = dir.join(format!("{}.tmp", config::USERS_PATH));
+        let source = "## policy\nusers: [{name: alice, hash: init, is_enabled: false}]\n";
+        std::fs::write(&path, source).unwrap();
+        std::fs::write(&tmp, "prior recovery").unwrap();
+        let op = UserOp::SetEnabled {
+            name: "alice".into(),
+            enabled: true,
+        };
+        assert!(commit_op_locked(&path, &op).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        assert_eq!(std::fs::read_to_string(&tmp).unwrap(), "prior recovery");
+        std::fs::remove_file(tmp).unwrap();
+        commit_op_locked(&path, &op).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            source.replace("false", "true")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn commit_applies_op_on_top_of_current_disk_state() {

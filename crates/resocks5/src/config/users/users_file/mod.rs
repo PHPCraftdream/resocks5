@@ -4,9 +4,9 @@
 //! Both the server (init-claim) and the CLI write this file, possibly at
 //! the same time. Three guarantees are needed:
 //!
-//! - **No torn writes:** `ktav::to_file` truncates the target before
-//!   writing, so an error or a killed process mid-write can leave a
-//!   truncated file behind. Every write here goes to `<target>.tmp` in
+//! - **No torn writes:** keep our platform-specific permissions and
+//!   recovery rules for both generated and source-edited documents.
+//!   Every write here goes to `<target>.tmp` in
 //!   the same directory (same filesystem, so the commit is a single
 //!   atomic name-space operation) and is then committed over the target
 //!   via [`platform::commit`]. On unix the commit is `fs::rename`; on

@@ -196,6 +196,24 @@ async fn a_claim_preserves_a_concurrent_cli_edit_to_other_users() {
     cleanup(&path);
 }
 
+#[tokio::test]
+async fn a_claim_edits_only_the_hash_in_the_current_source() {
+    let (state, path) = build_state_with_disk_file(vec![make_init_user("bob", true)]);
+    let source = concat!(
+        "## retained\nusers: [\n    {name: alice, hash: init}\n    {\n",
+        "        name: bob\n        ## enrollment\n        hash: init\n",
+        "        extension: untouched\n    }\n]\nother: 0x10"
+    );
+    std::fs::write(&path, source).unwrap();
+    let (client, _) = login(&state, &enrolling("bob", "pw")).await;
+    client.unwrap();
+    let stored = disk_hash(&path, "bob");
+    assert!(parse_secret(&stored).is_ok());
+    let expected = source.replace("        hash: init", &format!("        hash: {stored}"));
+    assert!(std::fs::read_to_string(&path).unwrap() == expected);
+    cleanup(&path);
+}
+
 /// The CLI set a password for the init user meanwhile: the enrollment is
 /// denied, the CLI's value stays byte-for-byte and is adopted in memory, so
 /// the CLI's password logs in.

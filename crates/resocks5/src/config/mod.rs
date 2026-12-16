@@ -38,5 +38,6 @@ pub use proxy_list::ProxyListConfig;
 pub use proxy_list::PROXY_LIST_PATH;
 pub(crate) use users::users_file;
 pub use users::User;
+pub(crate) use users::UserEdit;
 pub use users::UsersConfig;
 pub use users::USERS_PATH;
