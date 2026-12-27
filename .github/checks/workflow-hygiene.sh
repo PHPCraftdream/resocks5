@@ -6,7 +6,8 @@
 #
 # Pins what a workflow reader cannot see from behaviour:
 #   - every job of ci.yml and release.yml has `timeout-minutes`;
-#   - every ci.yml job is aggregated by `ci-result` (`needs`);
+#   - every ci.yml job is aggregated by `ci-result` (`needs`), and its script
+#     passes success and skipped only;
 #   - release.yml: workflow-level `contents: read`, `contents: write` only in
 #     the `release` job;
 #   - release.yml `publish-crates`: package first, upload with `--no-verify`
@@ -53,6 +54,22 @@ check() {
     [ "$job" = ci-result ] && continue
     printf '%s\n' "$needed" | grep -qx "$job" ||
       fail "ci.yml: job '$job' is not in ci-result needs"
+  done
+
+  # The gate's own script, run against the results it must tell apart.
+  gate=$(awk '
+    /^  ci-result:/ { r = 1; next }
+    r && /^  [A-Za-z0-9_-]+:/ { r = 0 }
+    r && /^        run: \|/ { s = 1; next }
+    r && s && /^          / { print substr($0, 11); next }
+    r && s { s = 0 }
+  ' "$dir/ci.yml")
+  RESULTS='success skipped' sh -c "$gate" >/dev/null 2>&1 ||
+    fail "ci.yml: ci-result rejects successful and skipped jobs"
+  for result in failure cancelled abandoned; do
+    if RESULTS="success $result skipped" sh -c "$gate" >/dev/null 2>&1; then
+      fail "ci.yml: ci-result passes a '$result' job"
+    fi
   done
 
   top=$(awk '
@@ -117,6 +134,8 @@ self_test() {
   mutate 'workflow-level write permission' top_write
   mutate 'publish verifies again' verify_back
   mutate 'a job leaves ci-result' unaggregated
+  lenient() { sed 's/\*) exit 1 ;;/*) ;;/' "$tmp/w/ci.yml" >"$tmp/w/x" && mv "$tmp/w/x" "$tmp/w/ci.yml"; }
+  mutate 'ci-result lets an unknown result pass' lenient
   echo 'workflow-hygiene self-test: ok'
 }
 

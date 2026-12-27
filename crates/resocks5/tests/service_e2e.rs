@@ -200,7 +200,8 @@ mod cli {
                 .unwrap(),
         );
         let deadline = Instant::now() + PATIENCE;
-        while !sandbox.run(&["status"]).status.success() {
+        // Not the exit code: `status` also succeeds while the server is starting.
+        while !text(&sandbox.run(&["status"])).contains("running (pid ") {
             assert!(Instant::now() < deadline, "the server is not seen");
             std::thread::sleep(Duration::from_millis(100));
         }

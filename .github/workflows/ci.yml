@@ -462,7 +462,7 @@ jobs:
           grep -q "MIT" THIRD-PARTY-LICENSES.txt
 
   # The one check to require in branch protection. Segments skipped by
-  # `changes` count as passing; a failed or cancelled one fails the gate.
+  # `changes` count as passing; any other result but success fails the gate.
   ci-result:
     name: ci result
     if: always()
@@ -487,11 +487,15 @@ jobs:
       - third-party-licenses
     runs-on: ubuntu-latest
     steps:
-      - name: Fail if any segment failed or was cancelled
+      - name: Fail unless every segment succeeded or was skipped
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "segment results: $RESULTS"
-          case " $RESULTS " in
-            *" failure "* | *" cancelled "*) exit 1 ;;
-          esac
+          # An allow list: a job no runner picked up reports `abandoned`.
+          for result in $RESULTS; do
+            case $result in
+              success | skipped) ;;
+              *) exit 1 ;;
+            esac
+          done
