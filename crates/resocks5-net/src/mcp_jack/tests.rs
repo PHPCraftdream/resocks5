@@ -12,6 +12,7 @@ use ::mcp_jack::encoding::decode_b64url_fixed;
 use serde_json::{json, Value};
 
 use super::*;
+use crate::rating::{QuarantinePolicy, RatingPolicy};
 use crate::rotator::ProxyRotator;
 use crate::types::ProxyConfig;
 
@@ -54,9 +55,16 @@ async fn start_with(encryption: Encryption) -> Running {
     let dir = TempDir::new();
     let server_dir = ServerDir::new(&dir.0);
     let init = server_dir.init(Duration::from_secs(900)).unwrap();
-    let rotator = Arc::new(ProxyRotator::new(vec![
-        ProxyConfig::socks5("127.0.0.1", 9).with_auth("u", "secret-password")
-    ]));
+    let rotator = Arc::new(
+        ProxyRotator::try_with_quarantine(
+            vec![ProxyConfig::socks5("127.0.0.1", 9).with_auth("u", "secret-password")],
+            RatingPolicy::default(),
+            QuarantinePolicy::default(),
+            16,
+            Duration::from_secs(60),
+        )
+        .unwrap(),
+    );
     let tools = upstream_tools(Arc::new(vec![("v4".to_owned(), Arc::clone(&rotator))]));
     let mut options = ServerOptions::new(AUDIENCE);
     options.encryption = encryption;
@@ -159,6 +167,20 @@ async fn an_unregistered_key_gets_nothing() {
         assert!(outcome.is_err(), "{outcome:?}");
     })
     .await;
+}
+
+/// A rotator without quarantine must not report a quarantine that never happened.
+#[test]
+fn quarantine_without_a_policy_is_an_error() {
+    let rotator = Arc::new(ProxyRotator::new(vec![ProxyConfig::socks5("127.0.0.1", 9)]));
+    let set = upstream_tools(Arc::new(vec![("v4".to_owned(), Arc::clone(&rotator))]));
+    let admin = Caller::new("k", "n", true);
+    let target = json!({ "host": "127.0.0.1", "port": 9 });
+    let outcome = set.call(&admin, "upstream.quarantine", &target).unwrap();
+    assert!(
+        matches!(&outcome, Err(ToolError::Failed(why)) if why.contains("disabled")),
+        "{outcome:?}"
+    );
 }
 
 #[test]

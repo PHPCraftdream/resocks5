@@ -1,5 +1,7 @@
 //! `resocks5 mcp-jack …`: keys of the online management and remote control
 //! of a running server over mcp-jack (not MCP).
+// The doc comments below are `--help` texts, not rustdoc markup.
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::invalid_html_tags)]
 
 use std::path::PathBuf;
 

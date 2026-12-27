@@ -49,7 +49,10 @@ pub struct MainConfig {
     /// `"*"` = any). See `config::allowed_clients`. The effective rule is
     /// global ∩ per-user; a missing per-user rule (`None`) does NOT
     /// widen the global one.
-    #[serde(default = "default_allowed_clients")]
+    #[serde(
+        default = "default_allowed_clients",
+        deserialize_with = "allowed_clients_value"
+    )]
     pub allowed_clients: String,
     /// Online management over mcp-jack; off by default.
     #[serde(default)]
@@ -105,4 +108,8 @@ fn default_listen_host() -> String {
 
 fn default_allowed_clients() -> String {
     "*".to_string()
+}
+
+fn allowed_clients_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    super::unquote_template_value(d, "*")
 }

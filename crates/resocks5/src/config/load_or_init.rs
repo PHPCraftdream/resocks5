@@ -19,7 +19,7 @@ pub(crate) const DEFAULT_MAIN_TEMPLATE: &str = r#"
 port: 20082
 listen_host: 127.0.0.1
 banned_patterns: []
-allowed_clients: "*"
+allowed_clients: *
 
 auth: {
     ## true: serve SOCKS5 without a name/password and HTTP CONNECT without
@@ -96,7 +96,7 @@ network: {
 
 file_log: {
     enabled: false
-    path: "resocks5.log"
+    path: resocks5.log
     also_console: true
 }
 
@@ -592,6 +592,38 @@ auth: { allow_anonymous: true }
             "no temp file may survive the migration"
         );
         cleanup_dir(&dir);
+    }
+
+    /// ktav keeps quotes as part of a value, so the template must not quote.
+    #[test]
+    fn default_main_config_starts_a_server() {
+        let cfg = default_main_cfg();
+        assert_eq!(cfg.allowed_clients, "*");
+        assert_eq!(cfg.file_log.path, "resocks5.log");
+        crate::config::compile_allowed_clients(&cfg.allowed_clients).unwrap();
+        let quoted: Vec<&str> = DEFAULT_MAIN_TEMPLATE
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && line.contains('"'))
+            .collect();
+        assert!(quoted.is_empty(), "{quoted:?}");
+    }
+
+    /// Files written by releases up to 0.5.2 carry the quoted defaults.
+    #[test]
+    fn quoted_defaults_of_older_files_load_unquoted() {
+        let src = "\
+port: 20082
+listen_host: 127.0.0.1
+auth: { allow_anonymous: true }
+allowed_clients: \"*\"
+file_log: {
+    enabled: false
+    path: \"resocks5.log\"
+}
+";
+        let cfg: MainConfig = ktav::from_str(src).unwrap();
+        assert_eq!(cfg.allowed_clients, "*");
+        assert_eq!(cfg.file_log.path, "resocks5.log");
     }
 
     #[test]

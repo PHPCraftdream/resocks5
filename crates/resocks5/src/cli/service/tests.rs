@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::home::{has_settings, pick};
 use super::instance::{running, Instance, Record};
@@ -13,7 +13,9 @@ fn temp(tag: &str) -> PathBuf {
 #[test]
 fn the_settings_directory_is_named_found_or_personal() {
     let current = temp("pick");
-    let user = Path::new("/users/me/.config/resocks5");
+    // Absolute on every system: Windows would put a drive before "/users".
+    let user = std::env::temp_dir().join("resocks5-service-never-made");
+    let user = user.as_path();
     let named = Some(PathBuf::from("named"));
     let explicit = Some(PathBuf::from("given"));
     assert_eq!(pick(None, None, &current, user), user);

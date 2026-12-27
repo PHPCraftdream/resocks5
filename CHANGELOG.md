@@ -50,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A fresh install starts: the generated `resocks5.main.ktav` wrote
+  `allowed_clients` and `file_log.path` in quotes, which ktav reads as part of
+  the value, so the server refused its own default config. Files already
+  written this way load as intended.
 - Keep Argon2 permits until blocking work finishes, even after cancellation.
   Bound verified-password expiry metadata and preserve FIFO refresh order.
 - Index probe deadlines, exact client addresses and client key lookups.

@@ -48,7 +48,7 @@ pub fn upstream_tools(source: Arc<dyn UpstreamSource>) -> ToolSet {
                 "Take an upstream out of rotation now; background probes bring it back.",
                 move |_, args| {
                     let count = select(&quarantine.groups(), args, |rotator, entry| {
-                        rotator.quarantine_now(&entry.proxy);
+                        rotator.quarantine_now(&entry.proxy).is_some()
                     })?;
                     Ok(json!({ "quarantined": count }))
                 },
@@ -62,6 +62,7 @@ pub fn upstream_tools(source: Arc<dyn UpstreamSource>) -> ToolSet {
                 move |_, args| {
                     let count = select(&release.groups(), args, |rotator, entry| {
                         rotator.record_success(&entry.proxy);
+                        true
                     })?;
                     Ok(json!({ "released": count }))
                 },
@@ -100,7 +101,7 @@ fn entries(groups: &[(String, Arc<ProxyRotator>)]) -> Vec<Value> {
 fn select(
     groups: &[(String, Arc<ProxyRotator>)],
     args: &Value,
-    apply: impl Fn(&ProxyRotator, &UpstreamHealth),
+    apply: impl Fn(&ProxyRotator, &UpstreamHealth) -> bool,
 ) -> Result<usize, ToolError> {
     let host = required_str(args, "host")?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
@@ -110,6 +111,7 @@ fn select(
         .and_then(|port| u16::try_from(port).ok())
         .ok_or_else(|| ToolError::InvalidArguments("`port` must be 1..65535".to_owned()))?;
     let only = optional_str(args, "group")?;
+    let mut found = false;
     let mut count = 0;
     for (group, rotator) in groups {
         if only.is_some_and(|only| only != group) {
@@ -117,13 +119,19 @@ fn select(
         }
         for entry in rotator.health() {
             if entry.proxy.host == host && entry.proxy.port == port {
-                apply(rotator, &entry);
-                count += 1;
+                found = true;
+                count += usize::from(apply(rotator, &entry));
             }
         }
     }
-    if count == 0 {
+    if !found {
         return Err(ToolError::Failed(format!("no upstream {host}:{port}")));
+    }
+    // Only a rotator without a quarantine policy refuses.
+    if count == 0 {
+        return Err(ToolError::Failed(format!(
+            "quarantine is disabled for {host}:{port}"
+        )));
     }
     Ok(count)
 }
