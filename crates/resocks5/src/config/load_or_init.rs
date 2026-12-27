@@ -608,24 +608,6 @@ auth: { allow_anonymous: true }
         assert!(quoted.is_empty(), "{quoted:?}");
     }
 
-    /// Files written by releases up to 0.5.2 carry the quoted defaults.
-    #[test]
-    fn quoted_defaults_of_older_files_load_unquoted() {
-        let src = "\
-port: 20082
-listen_host: 127.0.0.1
-auth: { allow_anonymous: true }
-allowed_clients: \"*\"
-file_log: {
-    enabled: false
-    path: \"resocks5.log\"
-}
-";
-        let cfg: MainConfig = ktav::from_str(src).unwrap();
-        assert_eq!(cfg.allowed_clients, "*");
-        assert_eq!(cfg.file_log.path, "resocks5.log");
-    }
-
     #[test]
     fn concurrent_first_runs_read_a_complete_proxy_list() {
         let dir = unique_dir("concurrent_proxy");

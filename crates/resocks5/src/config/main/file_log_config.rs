@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 pub struct FileLogConfig {
     #[serde(default = "default_enabled")]
     pub enabled: bool,
-    #[serde(default = "default_path", deserialize_with = "path_value")]
+    #[serde(default = "default_path")]
     pub path: String,
     #[serde(default = "default_also_console")]
     pub also_console: bool,
@@ -15,9 +15,6 @@ fn default_enabled() -> bool {
 }
 fn default_path() -> String {
     "resocks5.log".to_string()
-}
-fn path_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    super::unquote_template_value(d, "resocks5.log")
 }
 fn default_also_console() -> bool {
     true
