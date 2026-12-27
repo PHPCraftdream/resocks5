@@ -1,9 +1,13 @@
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 
 use super::startup::run_server_inner;
+use crate::cli::service::instance::Instance;
+use crate::cli::service::spawn;
+use crate::server::connect::routes::{serve_without_routes, Cut, ServerExit};
 
 /// Ceiling on runtime teardown after the async body returns.
 ///
@@ -31,7 +35,23 @@ pub(super) const SHUTDOWN_TEARDOWN_TIMEOUT_SEC: u64 = 5;
 /// runtime-build-failure layer — the inner `Result` is this function's
 /// result.
 pub(crate) fn run_server() -> Result<()> {
-    run_with_bounded_teardown(run_server_inner())?
+    run_with_bounded_teardown(async {
+        // Outlives the runs: tunnels kept over a restart can still be cut.
+        let cut = Arc::new(Cut::new(()));
+        if std::env::var_os(spawn::BACKGROUND_ENV).is_some() {
+            serve_without_routes();
+        }
+        // Held over restarts: `stop` and `status` see one server.
+        let instance = std::env::current_dir()
+            .ok()
+            .and_then(|dir| Instance::register(&dir))
+            .map(Arc::new);
+        while matches!(
+            run_server_inner(&cut, instance.as_ref()).await?,
+            ServerExit::Restart { .. }
+        ) {}
+        Ok(())
+    })?
 }
 
 /// Run `future` on an explicitly owned multi-thread runtime whose

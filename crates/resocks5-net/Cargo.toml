@@ -67,6 +67,27 @@ secure-auth = [
     "dep:x25519-dalek",
     "dep:chacha20poly1305",
 ]
+# Online management over the mcp-jack protocol (signed requests, admin keys):
+# the `mcp_jack` module serves a tool registry and the rotator tools behind
+# mcp-jack's verifier. Not MCP: plain MCP clients cannot talk to it. Off by
+# default; pulls hyper, tower and serde_json.
+mcp-jack = [
+    "rotator",
+    "dep:mcp-jack",
+    "dep:serde_json",
+    "dep:http",
+    "dep:bytes",
+    "dep:http-body-util",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:tower",
+    "dep:getrandom",
+    "dep:serde",
+    "dep:fs4",
+    "tokio/macros",
+]
+# The client side of `mcp_jack`: `ManagementClient` (adds DNS and TLS).
+mcp-jack-client = ["mcp-jack", "mcp-jack/client-http"]
 # Wipe secrets from memory when they are dropped: secure-auth credentials, the
 # retained user name of `server::IncomingRequest`; adds `ProxyConfig::wipe_credentials`.
 # Off by default.
@@ -105,8 +126,19 @@ chacha20poly1305 = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
+mcp-jack = { workspace = true, features = ["http"], optional = true }
+fs4 = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, features = ["server", "http1"], optional = true }
+hyper-util = { workspace = true, features = ["tokio", "service"], optional = true }
+tower = { workspace = true, features = ["util"], optional = true }
 
 [dev-dependencies]
 anyhow.workspace = true
+# The mcp-jack client drives the end-to-end tests of `mcp_jack`.
+mcp-jack = { workspace = true, features = ["http", "client-http"] }
 socket2 = { workspace = true, features = ["all"] }
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }

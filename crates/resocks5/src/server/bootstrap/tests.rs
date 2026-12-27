@@ -374,6 +374,7 @@ fn main_cfg_with_allowed(rule: &str) -> crate::config::MainConfig {
         network: Default::default(),
         file_log: Default::default(),
         allowed_clients: rule.to_string(),
+        mcp_jack: Default::default(),
     }
 }
 

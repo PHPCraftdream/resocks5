@@ -57,6 +57,10 @@ jobs:
             target: x86_64-pc-windows-msvc
             archive: zip
             rustflags: -C target-feature=+crt-static
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            archive: zip
+            rustflags: -C target-feature=+crt-static
           - os: macos-latest
             target: aarch64-apple-darwin
             archive: tar.gz
@@ -161,15 +165,20 @@ jobs:
         with:
           path: assets
           merge-multiple: true
+      # The installers of this tag travel with its archives.
+      - name: Add the installers
+        run: cp .github/scripts/install.sh .github/scripts/install.ps1 assets/
       - name: Generate checksums
         working-directory: assets
-        run: sha256sum *.tar.gz *.zip > sha256sums.txt
+        run: sha256sum *.tar.gz *.zip install.sh install.ps1 > sha256sums.txt
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             assets/*.tar.gz
             assets/*.zip
+            assets/install.sh
+            assets/install.ps1
             assets/sha256sums.txt
           generate_release_notes: true
           # A tag like v0.1.0-rc1 publishes as a prerelease; v0.1.0 as latest.

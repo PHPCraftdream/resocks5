@@ -2,17 +2,153 @@
 
 import collections
 import contextlib
+import hashlib
+import io
 import os
 from pathlib import Path
+import platform
 import re
 import subprocess
+import tarfile
 import tempfile
 import threading
+import zipfile
 
 
 REPO = Path(__file__).resolve().parents[2]
 WINDOWS = os.name == "nt"
 OLD_NAME = re.compile(r"\.resocks5-old-[0-9a-f]{32}\.exe\Z")
+
+
+LICENSES = ("LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-LICENSES.txt")
+BINARY = "resocks5.exe" if WINDOWS else "resocks5"
+PAYLOAD = b"not a real binary\n"
+
+
+def installer(*arguments, environment=None):
+    """Запустить установщик этой платформы и вернуть результат без проверки кода."""
+    if WINDOWS:
+        command = [
+            "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", str(REPO / ".github/scripts/install.ps1"), *arguments,
+        ]
+    else:
+        command = ["sh", str(REPO / ".github/scripts/install.sh"), *arguments]
+    clean = {k: v for k, v in os.environ.items() if not k.upper().startswith("RESOCKS5_")}
+    clean.update(environment or {})
+    return subprocess.run(command, cwd=REPO, env=clean, capture_output=True, timeout=300)
+
+
+def flag(name):
+    """`--base-url` на unix, `-BaseUrl` в PowerShell."""
+    if WINDOWS:
+        if name == "dir":
+            return "-InstallDir"
+        return "-" + "".join(part.capitalize() for part in name.split("-"))
+    return "--" + name
+
+
+def asset_name():
+    machine = platform.machine().lower()
+    arm = machine in ("arm64", "aarch64")
+    if WINDOWS:
+        return f"resocks5-{'aarch64' if arm else 'x86_64'}-pc-windows-msvc.zip"
+    if platform.system() == "Darwin":
+        return f"resocks5-{'aarch64' if arm else 'x86_64'}-apple-darwin.tar.gz"
+    return f"resocks5-{'aarch64' if arm else 'x86_64'}-unknown-linux-musl.tar.gz"
+
+
+def fake_release(directory):
+    """Каталог релиза с архивом этой платформы и sha256sums.txt."""
+    directory.mkdir()
+    archive = directory / asset_name()
+    files = {BINARY: PAYLOAD, **{name: name.encode() for name in LICENSES}}
+    if WINDOWS:
+        with zipfile.ZipFile(archive, "w") as packed:
+            for name, data in files.items():
+                packed.writestr(name, data)
+    else:
+        with tarfile.open(archive, "w:gz") as packed:
+            for name, data in files.items():
+                member = tarfile.TarInfo("./" + name)
+                member.size = len(data)
+                packed.addfile(member, io.BytesIO(data))
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    (directory / "sha256sums.txt").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    return directory
+
+
+def offline_options(root):
+    """Параметры установщика без сети и без настоящего бинарника."""
+    release = fake_release(root / "release")
+    directory = root / "offline with spaces" / "bin"
+    share = directory.parent / "share" / "resocks5"
+
+    done = installer(flag("dir"), str(directory), flag("base-url"), str(release))
+    assert done.returncode == 0, done
+    assert (directory / BINARY).read_bytes() == PAYLOAD, "Установлен не тот файл."
+    assert all((share / name).read_bytes() == name.encode() for name in LICENSES), "Нет лицензий."
+
+    config = directory / "resocks5.main.ktav"
+    config.write_bytes(b"keep\n")
+    (directory / "mcp-jack").mkdir()
+    removed = installer(flag("dir"), str(directory), flag("uninstall"))
+    assert removed.returncode == 0, removed
+    assert not (directory / BINARY).exists(), "Бинарник не удалён."
+    assert not share.exists(), "Лицензии не удалены."
+    assert config.read_bytes() == b"keep\n" and (directory / "mcp-jack").is_dir(), "Удалены данные."
+    assert installer(flag("dir"), str(directory), flag("uninstall")).returncode == 0
+
+    quiet = installer(flag("dir"), str(directory), flag("base-url"), str(release), flag("quiet"))
+    assert quiet.returncode == 0 and not quiet.stdout.strip(), quiet
+
+    by_env = root / "by env"
+    done = installer(flag("base-url"), str(release), environment={"RESOCKS5_INSTALL_DIR": str(by_env)})
+    assert done.returncode == 0 and (by_env / BINARY).is_file(), done
+
+    unpacked = root / "unpacked"
+    unpacked.mkdir()
+    (unpacked / BINARY).write_bytes(b"from a directory\n")
+    local = root / "local" / "bin"
+    done = installer(flag("dir"), str(local), flag("from-dir"), str(unpacked))
+    assert done.returncode == 0 and (local / BINARY).read_bytes() == b"from a directory\n", done
+
+    refused = root / "refused"
+    mixed = installer(flag("dir"), str(refused), flag("from-dir"), str(unpacked), flag("version"), "1.0.0")
+    assert mixed.returncode != 0, "Несочетаемые параметры приняты."
+    bad = installer(flag("dir"), str(refused), flag("version"), "1.0;rm")
+    assert bad.returncode != 0, "Недопустимая версия принята."
+
+    sums = release / "sha256sums.txt"
+    good = sums.read_text(encoding="ascii")
+    for broken in ("0" * 64 + f"  {asset_name()}\n", "0" * 64 + "  other.tar.gz\n"):
+        sums.write_text(broken, encoding="ascii")
+        failed = installer(flag("dir"), str(refused), flag("base-url"), str(release))
+        assert failed.returncode != 0, "Установка без верной контрольной суммы."
+        assert not (refused / BINARY).exists(), "Бинарник появился после отказа."
+    sums.write_text(good, encoding="ascii")
+
+    assert installer(flag("help")).returncode == 0
+    if not WINDOWS:
+        assert installer("--no-such-option").returncode == 2
+    if WINDOWS and os.environ.get("GITHUB_ACTIONS"):
+        add_to_path(root, release)
+
+
+def add_to_path(root, release):
+    """Только на одноразовой машине CI: меняет PATH пользователя в реестре."""
+    import winreg
+
+    def user_path():
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            return winreg.QueryValueEx(key, "Path")[0]
+
+    directory = root / "on path"
+    for _ in range(2):
+        done = installer("-InstallDir", str(directory), "-BaseUrl", str(release), "-AddToPath")
+        assert done.returncode == 0, done
+    entries = [entry for entry in user_path().split(";") if entry.endswith("on path")]
+    assert len(entries) == 1, "Каталог должен попасть в PATH ровно один раз."
 
 
 def install(directory):
@@ -91,6 +227,7 @@ def running_server(binary, directory):
 def main():
     with tempfile.TemporaryDirectory(prefix="resocks5-installer-", dir=os.environ["RUNNER_TEMP"]) as temporary:
         root = Path(temporary)
+        offline_options(root)
         directory = root / "bin with spaces"
         directory.mkdir()
         marker = directory / "keep.ktav"

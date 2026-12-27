@@ -36,9 +36,16 @@
 //!   the structured [`ProtocolViolation`] behind `ConnectError::Protocol`.
 //!
 //! - [`server`] — inbound SOCKS5/HTTP CONNECT framing with host-supplied authentication.
+#![cfg_attr(
+    feature = "mcp-jack",
+    doc = "- [`mcp_jack`] — online management over the mcp-jack protocol (signed",
+    doc = "  requests, admin keys). Not MCP: plain MCP clients cannot talk to it."
+)]
 //!
 //! The crate carries no application concerns — no config-file format, logging
-//! sink, or authentication storage. Those live in the `resocks5` binary.
+//! sink, or proxy account storage; those live in the `resocks5` binary. The one
+//! thing it stores is the key registry of the opt-in `mcp_jack` module, in a
+//! directory the host names.
 
 // Every public item carries rustdoc. Enforced in CI by the `doc` job
 // (RUSTDOCFLAGS=-D warnings). Kept at `warn` here so a local `cargo build`
@@ -62,6 +69,8 @@ pub mod error;
 /// rounds.
 #[path = "session/auth/http_auth.rs"]
 mod http_auth;
+#[cfg(feature = "mcp-jack")]
+pub mod mcp_jack;
 #[cfg(feature = "pool")]
 #[path = "session/pool/mod.rs"]
 pub mod pool;

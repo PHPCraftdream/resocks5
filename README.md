@@ -58,6 +58,7 @@ demoting any that fail via the sand-rating model instead of dropping them.
 - [Client IP allow-list (allowed_clients)](#client-ip-allow-list-allowed_clients)
 - [Use as a library](#use-as-a-library)
 - [User management](#user-management)
+- [Online management](#online-management-mcp-jack)
 - [Repository layout](#repository-layout)
 - [License](#license)
 
@@ -166,7 +167,7 @@ release publisher.
 |----|--------------|-----------|-------------------|
 | Linux (any distribution, glibc and musl/Alpine) | x86_64, arm64 | `sh` | `~/.local/bin` |
 | macOS | Intel x86_64, Apple Silicon arm64 | `sh` | `~/.local/bin` |
-| Windows | x86_64 | PowerShell 5.1+ | `%LOCALAPPDATA%\resocks5\bin` |
+| Windows | x86_64, arm64 | PowerShell 5.1+ | `%LOCALAPPDATA%\resocks5\bin` |
 
 The Linux archives are fully static (musl) and depend on no system
 libraries; the Windows binary is built with a static CRT and does not need
@@ -175,8 +176,9 @@ published starting with 0.4.0; 0.3.0 and earlier had only the glibc x86_64
 archive (the installer picks the matching release archive by itself; an old
 release is not supported on musl/Alpine).
 
-For other platforms (Windows ARM64) native archives are not published yet:
-the installer fails with an error and does not try to build the project.
+A release without a Windows ARM64 archive gets the x86_64 build there (it
+runs under Windows 11 emulation). Other platforms are not published: the
+installer fails with an error and does not try to build the project.
 
 **Linux / macOS** — needs `curl`, `tar` and `sha256sum` or `shasum`:
 
@@ -194,7 +196,8 @@ the installer fails with an error and does not try to build the project.
 # For the current terminal; for a permanent setup add it to ~/.profile
 # or your shell's configuration file:
 export PATH="$HOME/.local/bin:$PATH"
-resocks5 --version
+resocks5 start          # works from any directory
+resocks5 status
 ```
 
 **Windows** — run in PowerShell; administrator rights are not needed:
@@ -214,7 +217,8 @@ finally {
 
 # For the current terminal:
 $env:Path = "$env:LOCALAPPDATA\resocks5\bin;$env:Path"
-resocks5 --version
+resocks5 start          # works from any directory
+resocks5 status
 ```
 
 For a permanent Windows setup add `%LOCALAPPDATA%\resocks5\bin` to the user
@@ -223,10 +227,34 @@ For a permanent Windows setup add `%LOCALAPPDATA%\resocks5\bin` to the user
 policy is not changed. Both commands run the script from this repository;
 you can inspect the downloaded file before running it.
 
-Another directory can be passed as `sh install.sh /path/to/bin` or
-`powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -InstallDir 'D:\apps\resocks5'`.
-The installers do not change `PATH`, do not start the server and do not
-touch the configs. Running again updates only the binary, **a running
+One-liners, for those who do not want to read the script first:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/PHPCraftdream/resocks5/main/.github/scripts/install.sh | sh
+```
+
+```powershell
+& ([scriptblock]::Create((iwr -useb https://raw.githubusercontent.com/PHPCraftdream/resocks5/main/.github/scripts/install.ps1).Content.TrimStart([char]0xFEFF))) -AddToPath
+```
+
+Every release also carries the `install.sh` and `install.ps1` of its tag
+(`releases/latest/download/install.sh`).
+
+| `install.sh` | `install.ps1` | Effect |
+|--------------|---------------|--------|
+| `--dir DIR` or `DIR` | `-InstallDir DIR` | Where to install. Env `RESOCKS5_INSTALL_DIR`. |
+| `--version X.Y.Z` | `-Version X.Y.Z` | That release instead of the latest. Env `RESOCKS5_VERSION`. |
+| `--base-url URL` | `-BaseUrl URL` | A mirror: `https://`, `file://` or a directory with the archives and `sha256sums.txt`. Env `RESOCKS5_BASE_URL`. |
+| `--from-dir DIR` | `-FromDir DIR` | Install an unpacked archive; no download, no checksum. Env `RESOCKS5_FROM_DIR`. |
+| — | `-Proxy URL` | HTTP proxy for the download (`install.sh` honors `HTTPS_PROXY`). |
+| — | `-AddToPath` | Add the directory to the user `Path`. |
+| `--quiet` | `-Quiet` | Print errors only. |
+| `--uninstall` | `-Uninstall` | Remove the installed files; configs and `mcp-jack/` stay. |
+| `--help` | `-Help` | Options. |
+
+The license texts of the archive go to `share/resocks5` next to the install
+directory. The installers do not start the server, do not touch the configs
+and do not change `PATH` unless `-AddToPath` is given. Running again updates only the binary, **a running
 `resocks5` does not need to be stopped**. The installer does not restart the
 process: an existing server keeps running the old version, new launches use
 the new one.
@@ -244,9 +272,25 @@ the new one.
   several installers from changing the directory at once; the mere presence
   of the file does not mean an active lock.
 
+### Start, stop, restart
+
+```sh
+resocks5 start      # in the background
+resocks5 status     # pid, version, address; exit code 3 when stopped
+resocks5 restart    # checks the configs first; picks up an upgrade
+resocks5 stop       # --now cuts open tunnels instead of waiting up to 30 s
+```
+
+The settings live in `--dir`, `RESOCKS5_HOME`, the current directory if it has
+resocks5 configs, or your personal directory (`~/.config/resocks5`,
+`%APPDATA%\resocks5`, `~/Library/Application Support/resocks5`). A fresh
+`start` creates them there and listens on `127.0.0.1:20082`; add upstreams to
+`resocks5.proxy_list.ktav` and `resocks5 restart`. Autostart at boot is left to
+the service manager of your system.
+
 ### Where the settings come from after installing
 
-`resocks5` reads and creates `resocks5.main.ktav`, `resocks5.proxy_list.ktav`
+A bare `resocks5` (foreground) reads and creates `resocks5.main.ktav`, `resocks5.proxy_list.ktav`
 and `resocks5.users.ktav` **in the current working directory of the launch**,
 not next to the installed binary. This applies to `resocks5 users …` as well.
 The directory must be writable; installing into `PATH` does not change this
@@ -428,7 +472,8 @@ configs.
 | ClientHello fragmentation | `tls_fragment.*`: splitting the first recognized ClientHello, no promise of DPI bypass |
 | Logging | All `log.*`, `file_log.*`; the file is append-only, no automatic rotation |
 | Install and upgrade | Latest GitHub Release, SHA-256, Windows rename/cleanup and Unix atomic rename |
-| Separate instances | Configs from the cwd, a snapshot at startup, a restart to apply changes |
+| Separate instances | Configs from the cwd, a snapshot at startup; `mcp-jack reload`/`restart` or a restart to apply changes |
+| Online management | `mcp_jack.*`, `resocks5 mcp-jack …`: status, configs, upstreams, accounts, reload, restart over mcp-jack (not MCP) |
 | Container and shutdown | Docker amd64/arm64, UID 65532, a writable volume; Ctrl+C/SIGTERM and a bounded drain |
 | Safety and diagnostics | Do not expose anonymous access; clear-text passwords cross the network and the tunnel is not encrypted — see [SECURITY.md](SECURITY.md) |
 
@@ -656,12 +701,13 @@ connectors, the TCP pool, sand-rating, rotation and TLS fragmentation. Credentia
 storage, logging and routing policy stay in the host application.
 Add it from crates.io (the inbound `server` module needs 0.3 or newer, chain dialing over an
 existing stream, `dial_chain_over`, needs 0.4.1; `ProxyConfig::validate`, the
-opt-in inbound options, secure auth and method negotiation need 0.5.0),
+opt-in inbound options, secure auth and method negotiation need 0.5.0,
+the `mcp_jack` module needs 0.6.0),
 or as a git dependency to follow `main`:
 
 ```toml
 [dependencies]
-resocks5-net = "0.5"
+resocks5-net = "0.6"
 # resocks5-net = { git = "https://github.com/PHPCraftdream/resocks5" }
 tokio = { version = "1", features = ["full"] }
 anyhow = "1"
@@ -782,9 +828,37 @@ resocks5 users pool    <name>       # route through upstream pool (default)
 
 Anonymous access defaults to `auth.allow_anonymous: true`, including when users
 are configured. Set it to `false` to require credentials. Restart the server
-after changing users or authentication settings to apply the new snapshot.
+after changing users or authentication settings to apply the new snapshot
+(or run `resocks5 mcp-jack reload`).
 Passwords are only ever read from an interactive, no-echo prompt — never from
 a command-line flag — so they don't leak into shell history.
+
+## Online management (mcp-jack)
+
+A running server can be managed over
+[mcp-jack](https://github.com/PHPCraftdream/mcp-jack): Ed25519-signed requests
+and answers, encrypted bodies, administrator and reader keys.
+
+> mcp-jack is **not** MCP. MCP clients cannot talk to this server; use
+> `resocks5 mcp-jack …` or a program built on the mcp-jack SDK.
+
+```bash
+resocks5 mcp-jack init                  # server key and the administrator's credential
+# set mcp_jack.enabled: true in resocks5.main.ktav, start resocks5, then:
+resocks5 mcp-jack status
+resocks5 mcp-jack upstream add socks5_v4 user:password@192.0.2.7:1080
+resocks5 mcp-jack account add alice
+resocks5 mcp-jack config set network.connect_timeout_sec 5
+resocks5 mcp-jack restart
+resocks5 mcp-jack tools                 # everything the server offers
+resocks5 mcp-jack --help
+```
+
+It is off by default and listens on `127.0.0.1:20083`. Setup, credentials and
+every command: [section 8 of the reference](docs/REFERENCE.md#8-online-management-over-mcp-jack).
+
+In a program of your own, the `mcp-jack` feature of `resocks5-net` serves the
+same protocol: see the `resocks5_net::mcp_jack` module.
 
 ## Repository layout
 

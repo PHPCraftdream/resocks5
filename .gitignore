@@ -10,6 +10,11 @@
 # proxy credentials, Argon2 user hashes). NEVER commit them.
 *.ktav
 *.log
+*.log.old
+/mcp-jack/
+resocks5.run
+resocks5.run.lock
+resocks5.stop
 
 # Legacy config / proxy lists (pre-.ktav format) — credentials, keep out.
 resocks5.conf

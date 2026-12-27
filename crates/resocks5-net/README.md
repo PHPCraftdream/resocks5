@@ -54,6 +54,13 @@ or by the host's admission policy through the anonymous-only `accept`.
   and the rating / rotator modules, with neither dependency in the graph.
   `AnyUpstream`, `UpstreamStream`, `BoxedUpstream` and `AsyncReadWrite`
   live in `connect` and are also re-exported from `pool`.
+- `mcp-jack` (off by default): the `mcp_jack` module, online management over
+  the [mcp-jack](https://crates.io/crates/mcp-jack) protocol (signed requests
+  and answers, encrypted bodies, admin keys). mcp-jack is **not** MCP: MCP
+  clients cannot talk to it. Adds `hyper`, `tower` and `serde_json`. See
+  [Online management](#online-management-mcp-jack).
+- `mcp-jack-client` (off by default): `ManagementClient`; implies `mcp-jack`
+  and adds the protocol's HTTP client (DNS and TLS).
 - `tls` (**enabled by default**): HTTPS (TLS-wrapped CONNECT) upstreams,
   the Mozilla-root-store default connector (`connect::make_tls_connector`),
   and the `AnyUpstream::Tls` variant, backed by `rustls`, `tokio-rustls`
@@ -425,7 +432,7 @@ authenticate fails at parse time with `ProxyUriError::InvalidCredentials`.
 
 ```toml
 [dependencies]
-resocks5-net = "0.5"
+resocks5-net = "0.6"
 # resocks5-net = { git = "https://github.com/PHPCraftdream/resocks5" }
 tokio = { version = "1", features = ["full"] }
 anyhow = "1"
@@ -785,6 +792,50 @@ Only SOCKS5 upstreams get the strong SOCKS greeting. An HTTP CONNECT upstream
 uses `Resocks5-Secure` only on the probe path above (`secure_only`, or secure
 credentials without a user/password pair); a plain `with_auth` entry sends
 Basic first.
+
+## Online management (mcp-jack)
+
+With the `mcp-jack` feature a program serves its own management tools to
+administrators holding registered keys; `mcp-jack-client` adds the client.
+mcp-jack is **not** MCP: MCP clients cannot talk to such a server.
+
+| Type | Purpose |
+|------|---------|
+| `ServerDir` | Server key, client keys and invites; `init` / `init_admin`, `keys`, `create_client`, `add_key`, `set_admin`, `revoke`, `invite`. One owner at a time. |
+| `ManagementServer` | Serves a `ToolSet`; holds the directory while running. |
+| `upstream_tools` | `upstream.list`, `.quarantine`, `.release` over your rotators. |
+| `lifecycle_tools` | `server.status`, `.reload`, `.restart`, `.shutdown` over your `Lifecycle` implementation; restart and shutdown act after the answer has left. |
+| `ManagementClient` | Blocking client that reads a `client.json`. |
+
+```text
+use std::sync::Arc;
+use resocks5_net::mcp_jack::{
+    upstream_tools, ManagementServer, NewClient, ServerDir, ServerOptions, Tool,
+};
+
+let dir = ServerDir::new("mcp-jack");
+// Once: the server key and `client.json` + key of the first administrator.
+let url = "http://127.0.0.1:20083/mcp-jack";
+dir.init_admin(&NewClient::new("admin", "mcp-jack/admin", url, "my-proxy"))?;
+
+// Your own tools are administrator-only unless `.read_only()`.
+let rotators = Arc::new(vec![("v4".to_owned(), rotator)]);
+let tools = upstream_tools(rotators)
+    .with(Tool::new("app.flush", "Flush caches.", |_, _| {
+        Ok(serde_json::json!({ "flushed": true }))
+    }));
+let server = ManagementServer::bind(
+    "127.0.0.1:20083", &dir, ServerOptions::new("my-proxy"), tools,
+).await?;
+server.serve(shutdown_signal).await;
+
+// Elsewhere, outside async code:
+let client = resocks5_net::mcp_jack::ManagementClient::open(
+    "mcp-jack/admin/client.json")?;
+client.call("app.flush", &serde_json::json!({}))?;
+```
+
+Enrollment, users and invites (`jack.*`) come with the protocol.
 
 ## Status
 

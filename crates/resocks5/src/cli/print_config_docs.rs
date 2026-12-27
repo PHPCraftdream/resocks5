@@ -15,8 +15,12 @@ mod tests {
     #[test]
     fn reference_covers_every_configuration_field() {
         let fields = Regex::new(r"(?m)^\s*pub\s+(\w+)\s*:").unwrap();
+        let (main_fields, mcp_jack_fields) = include_str!("../config/main/main_config.rs")
+            .split_once("pub struct McpJackConfig")
+            .unwrap();
         for (prefix, source) in [
-            ("", include_str!("../config/main/main_config.rs")),
+            ("", main_fields),
+            ("mcp_jack.", mcp_jack_fields),
             ("auth.", include_str!("../config/main/auth_config.rs")),
             ("auth.argon2.", include_str!("../auth/argon2_config.rs")),
             (
@@ -126,6 +130,16 @@ mod tests {
             tunnels
         );
         check!(main.file_log, "file_log.", enabled, path, also_console);
+        check!(
+            main.mcp_jack,
+            "mcp_jack.",
+            enabled,
+            listen,
+            dir,
+            audience,
+            encryption,
+            max_connections
+        );
         let proxies = crate::config::ProxyListConfig::default();
         check!(proxies, "", socks5_v4, socks5_v6, http_v4, http_v6, https_v4, https_v6);
         check!(crate::config::UsersConfig::default(), "", users);

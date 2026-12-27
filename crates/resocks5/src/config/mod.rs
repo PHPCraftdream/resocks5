@@ -30,6 +30,7 @@ pub use load_or_init::load_or_init;
 pub use main::AuthConfig;
 pub use main::FileLogConfig;
 pub use main::MainConfig;
+pub use main::McpJackConfig;
 pub use main::NetworkConfig;
 pub use main::TlsFragmentConfig;
 pub use main::UpstreamAuthConfig;

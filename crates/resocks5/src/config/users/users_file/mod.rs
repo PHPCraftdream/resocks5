@@ -163,6 +163,23 @@ pub(crate) fn write_atomic_text(path: &Path, text: &str) -> Result<()> {
     platform::commit(&tmp, path)
 }
 
+/// Creates a new file that only its owner can read: mode `0600` on unix, a
+/// protected owner-only DACL on windows. Fails on an existing file.
+pub(crate) fn create_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let mut file = platform::create_private_tmp(path)?;
+    #[cfg(not(windows))]
+    let mut file = {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(path)?
+    };
+    file.write_all(data)?;
+    file.sync_all()
+}
+
 /// Mode of the existing target file, if any (`None` = first write).
 #[cfg(unix)]
 fn existing_target_mode(path: &Path) -> Result<Option<u32>> {

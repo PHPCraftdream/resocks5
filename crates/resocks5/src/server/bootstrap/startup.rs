@@ -2,13 +2,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use regex::RegexSet;
 use tokio::sync::mpsc;
 
 use crate::auth;
+use crate::cli::service::instance::{unix_now, Instance, Record};
 use crate::config::{self, AllowedClients};
 use crate::logger::{self, ELog};
 use crate::server;
+use crate::server::connect::routes::{
+    rating_policy, Control, Cut, Limits, Live, Routes, ServerExit,
+};
 use resocks5_net::chain::GateLevels;
 use resocks5_net::connect::parse_proxy_str;
 use resocks5_net::rotator::ProxyRotator;
@@ -57,7 +60,7 @@ pub(crate) fn has_usable_route(has_v4_rotator: bool, has_v6_rotator: bool) -> bo
 /// picks); an HTTP/HTTPS entry sends Basic in its first request, as 0.4.x
 /// did. `;secure_only` on an entry — or the global
 /// `upstream_auth.secure_only` switch — forces our-method-only for it.
-fn parse_proxy_list(
+pub(crate) fn parse_proxy_list(
     list_name: &str,
     list: &[String],
     proto: ProxyProtocol,
@@ -93,7 +96,7 @@ fn parse_proxy_list(
 /// before any password byte when the upstream offers nothing but clear
 /// text. A 0.4.x `;gssapi=` entry is dropped with a warning (GSSAPI was
 /// removed in 0.5.0).
-pub(super) fn parse_proxy_list_checked(
+pub(crate) fn parse_proxy_list_checked(
     list: &[String],
     proto: ProxyProtocol,
     upstream_secure_only: bool,
@@ -173,7 +176,7 @@ pub(super) fn apply_upstream_auth(
 }
 
 // The two address families are separate rotators but share fallback routes.
-fn validate_cross_group_auth(v6: &[ProxyConfig], v4: &[ProxyConfig]) -> Result<()> {
+pub(crate) fn validate_cross_group_auth(v6: &[ProxyConfig], v4: &[ProxyConfig]) -> Result<()> {
     if v6.is_empty() || v4.is_empty() {
         return Ok(());
     }
@@ -229,7 +232,7 @@ pub(super) fn skipped_line_message(list_name: &str, line_no: usize) -> String {
 /// Which routing group an owned proxy entry belongs to. A trait, not a
 /// direct `ProxyConfig` field read, so the clone-free partitioning and
 /// gate-rank grouping helpers can be tested with a clone-counting stand-in.
-pub(super) trait GateSplit {
+pub(crate) trait GateSplit {
     fn is_gate(&self) -> bool;
     fn gate_level(&self) -> u8;
 }
@@ -254,7 +257,7 @@ impl GateSplit for ProxyConfig {
 /// exactly: plains keep their source-list order, and gates collect as
 /// v6-list gates first, then v4-list gates (the previous
 /// `all_v6.into_iter().chain(all_v4)` gate order). Still O(N).
-pub(super) fn partition_proxy_groups<P: GateSplit>(
+pub(crate) fn partition_proxy_groups<P: GateSplit>(
     all_v6: Vec<P>,
     all_v4: Vec<P>,
 ) -> (Vec<P>, Vec<P>, Vec<P>) {
@@ -279,7 +282,7 @@ pub(super) fn partition_proxy_groups<P: GateSplit>(
 }
 
 /// Ordered map keys make gaps explicit and rotator construction deterministic.
-pub(super) fn group_gate_levels<P: GateSplit>(
+pub(crate) fn group_gate_levels<P: GateSplit>(
     gates: Vec<P>,
 ) -> std::collections::BTreeMap<u8, Vec<P>> {
     let mut levels = std::collections::BTreeMap::new();
@@ -307,7 +310,7 @@ pub(super) fn all_rotators(
 }
 
 /// Rotators dialed directly by the pool path: outermost gate, then exits.
-pub(super) fn directly_dialed_rotators(
+pub(crate) fn directly_dialed_rotators(
     gates: &GateLevels,
     exits: &[Option<Arc<ProxyRotator>>],
 ) -> Vec<Arc<ProxyRotator>> {
@@ -438,120 +441,30 @@ pub(crate) fn validate_admission(auth: &crate::auth::AuthState) -> anyhow::Resul
 
 /// `auth.secure_only` silences anonymous access: the combination is legal
 /// but the anonymous setting has no effect, so warn.
-pub(super) fn secure_only_conflict(auth: &crate::auth::AuthState) -> bool {
+pub(crate) fn secure_only_conflict(auth: &crate::auth::AuthState) -> bool {
     auth.secure_only && auth.allow_anonymous
 }
 
-/// Previous `#[tokio::main]` body, unchanged apart from the name: all
-/// runtime-dependent work stays here so `run_server` alone owns
-/// runtime creation and the bounded teardown.
-pub(super) async fn run_server_inner() -> Result<()> {
+/// One server run: everything from reading the configs to the end of the
+/// accept loop. A restart calls it again.
+pub(super) async fn run_server_inner(
+    cut: &Arc<Cut>,
+    instance: Option<&Arc<Instance>>,
+) -> Result<ServerExit> {
     let configs = config::load_or_init()?;
     let cfg_main = &configs.main;
-
-    // Global rule + user rules — ONE validation point at startup,
-    // before the route-bailout and before spawn_log_drain (all
-    // `?`-returns above the spawns).
-    let (allowed_clients, auth) = validate_allowed_clients(cfg_main, &configs.users)?;
 
     warn_obsolete_cb_keys();
     warn_obsolete_gssapi_keys();
 
-    // Admission + auth-policy sanity: bail before any listener exists if
-    // no client could ever connect. The secure_only conflict is printed
-    // first so it is not masked by the bail.
-    if secure_only_conflict(&auth) {
-        println!(
-            "warning: auth.secure_only is true — auth.allow_anonymous is ignored \
-             (no anonymous access is served)"
-        );
-    }
-    validate_admission(&auth)?;
+    // Every config is validated here, before the log drain or a listener
+    // exists.
+    let routes = Routes::build(&configs)?;
 
-    // Compile all banned patterns into one DFA — single-pass match per
-    // connection regardless of how many patterns are configured.
-    let banned = Arc::new(
-        RegexSet::new(&cfg_main.banned_patterns).expect("Invalid regex pattern in banned_patterns"),
-    );
-
-    // Log banned patterns for debugging
     for pattern in &cfg_main.banned_patterns {
         println!("Banned pattern: {}", pattern);
     }
-
-    let upstream_secure_only = cfg_main.upstream_auth.secure_only;
-    let pl = &configs.proxy_list;
-    let mut all_v6: Vec<ProxyConfig> = parse_proxy_list(
-        "socks5_v6",
-        &pl.socks5_v6,
-        ProxyProtocol::Socks5,
-        upstream_secure_only,
-    );
-    all_v6.extend(parse_proxy_list(
-        "http_v6",
-        &pl.http_v6,
-        ProxyProtocol::Http,
-        upstream_secure_only,
-    ));
-    all_v6.extend(parse_proxy_list(
-        "https_v6",
-        &pl.https_v6,
-        ProxyProtocol::Https,
-        upstream_secure_only,
-    ));
-
-    let mut all_v4: Vec<ProxyConfig> = parse_proxy_list(
-        "socks5_v4",
-        &pl.socks5_v4,
-        ProxyProtocol::Socks5,
-        upstream_secure_only,
-    );
-    all_v4.extend(parse_proxy_list(
-        "http_v4",
-        &pl.http_v4,
-        ProxyProtocol::Http,
-        upstream_secure_only,
-    ));
-    all_v4.extend(parse_proxy_list(
-        "https_v4",
-        &pl.https_v4,
-        ProxyProtocol::Https,
-        upstream_secure_only,
-    ));
-
-    let (v6_proxies, v4_proxies, gate_proxies) = partition_proxy_groups(all_v6, all_v4);
-    validate_cross_group_auth(&v6_proxies, &v4_proxies)?;
-    let gate_groups = group_gate_levels(gate_proxies);
-
-    let has_https = !pl.https_v4.is_empty() || !pl.https_v6.is_empty();
-
-    println!("proxies v4:");
-    for p in &v4_proxies {
-        println!("{:?}://{}:{}", p.protocol, p.host, p.port);
-    }
-
-    println!();
-
-    println!("proxies v6:");
-    for p in &v6_proxies {
-        println!("{:?}://{}:{}", p.protocol, p.host, p.port);
-    }
-
-    println!();
-
-    println!("gates:");
-    for (rank, proxies) in gate_groups.iter().rev() {
-        println!("gates level {rank}:");
-        for proxy in proxies {
-            println!(
-                "{:?}://{}:{} - {}",
-                proxy.protocol,
-                proxy.host,
-                proxy.port,
-                crate::server::connect::print_cfg::family_label(&proxy.host)
-            );
-        }
-    }
+    routes.print_upstreams();
 
     // Bounded log channel — under sudden bursts (e.g. cache_hits=true
     // on a flood) the producer falls back to dropping via `try_send`
@@ -560,103 +473,6 @@ pub(super) async fn run_server_inner() -> Result<()> {
     let (log_sender, log_receiver) = mpsc::channel::<ELog>(2048);
     let logger: Arc<logger::Logger> =
         Arc::new(logger::Logger::new(log_sender, cfg_main.log.clone()));
-
-    let rating_policy = resocks5_net::rating::RatingPolicy {
-        half_life_sec: cfg_main.network.sand_half_life_sec,
-        fail_penalty: cfg_main.network.sand_fail_penalty,
-        sand_max: cfg_main.network.sand_max,
-        min_weight: cfg_main.network.sand_min_weight,
-        success_factor: cfg_main.network.sand_success_factor,
-    };
-    // A probe owns its slot long enough to finish one full upstream
-    // attempt: one TCP connect plus one handshake per gate level plus the
-    // final handshake to the tested node — the worst-case
-    // `probe_deadline` budget the probe itself runs under, plus the
-    // shared margin before the probe is re-issued, so a probe can never
-    // outlive its lease (audit V08). The probe settlement side fences on
-    // the same helper, so the two budgets cannot diverge (review P2 №4).
-    let probe_lease = crate::server::connect::establish_connection::probe_lease(
-        std::time::Duration::from_secs(cfg_main.network.connect_timeout_sec),
-        std::time::Duration::from_secs(cfg_main.network.handshake_timeout_sec),
-        gate_groups.len(),
-    );
-    let quarantine_policy = resocks5_net::rating::QuarantinePolicy::default()
-        .with_threshold(cfg_main.network.quarantine_threshold)
-        .with_initial(std::time::Duration::from_secs(
-            cfg_main.network.quarantine_initial_sec,
-        ))
-        .with_max(std::time::Duration::from_secs(
-            cfg_main.network.quarantine_max_sec,
-        ))
-        .with_probe_lease(probe_lease);
-    let new_rotator = |proxies| {
-        ProxyRotator::try_with_quarantine(
-            proxies,
-            rating_policy,
-            quarantine_policy,
-            resocks5_net::rotator::DEFAULT_STICKY_CACHE_MAX_ENTRIES,
-            resocks5_net::rotator::DEFAULT_STICKY_CACHE_TTL,
-        )
-    };
-    // The rotator constructor validates the rating and quarantine
-    // policies itself; an invalid `network` section surfaces here.
-    let map_cfg_err = |e: resocks5_net::rotator::RotatorError| {
-        anyhow::anyhow!(
-            "invalid sand rating or quarantine configuration in `{}` (network section): {e}",
-            crate::config::MAIN_PATH
-        )
-    };
-
-    let v6_rotator = if !v6_proxies.is_empty() {
-        Some(Arc::new(new_rotator(v6_proxies).map_err(map_cfg_err)?))
-    } else {
-        None
-    };
-
-    // Ranks come from a map (unique by construction); `try_new` enforces the
-    // invariant in release builds too.
-    let gate_levels = Arc::new(
-        GateLevels::try_new(
-            gate_groups
-                .into_iter()
-                .map(|(rank, proxies)| {
-                    Ok((rank, Arc::new(new_rotator(proxies).map_err(map_cfg_err)?)))
-                })
-                .collect::<Result<Vec<_>>>()?,
-        )
-        .map_err(|e| anyhow::anyhow!("invalid gate levels: {e}"))?,
-    );
-
-    let v4_rotator = if !v4_proxies.is_empty() {
-        Some(Arc::new(new_rotator(v4_proxies).map_err(map_cfg_err)?))
-    } else {
-        None
-    };
-
-    let no_usable_route = !has_usable_route(v4_rotator.is_some(), v6_rotator.is_some());
-    if should_bail_no_upstreams(no_usable_route, &configs.users) {
-        anyhow::bail!(
-            "no upstream proxies configured.\n\
-             \n\
-             Add SOCKS5 entries to `{}` under `socks5_v4: [...]` or\n\
-             `socks5_v6: [...]`. Proxy lines may start with `*` repeated N times to set\n\
-             gate level N; highest levels are outermost and dialed first.\n\
-             \n\
-             Example:\n\
-                 socks5_v4: [\n\
-                     alice:s3cret@1.2.3.4:1080\n\
-                 ]\n\
-             \n\
-             Run `resocks5 --help` for the full configuration overview.",
-            crate::config::PROXY_LIST_PATH
-        );
-    }
-    if no_usable_route {
-        println!(
-            "note: no upstream proxies configured — only direct users \
-             will be able to connect through this server"
-        );
-    }
 
     // Async drain of the log channel.
     //
@@ -684,7 +500,7 @@ pub(super) async fn run_server_inner() -> Result<()> {
     ));
     if pool.enabled() {
         let mut count = 0usize;
-        for r in directly_dialed_rotators(&gate_levels, &[v6_rotator.clone(), v4_rotator.clone()]) {
+        for r in routes.direct_rotators() {
             for proxy in r.all_proxies() {
                 pool.spawn_refill_for(proxy.clone());
                 count += 1;
@@ -699,7 +515,7 @@ pub(super) async fn run_server_inner() -> Result<()> {
     }
 
     {
-        let rp = rating_policy;
+        let rp = rating_policy(&cfg_main.network);
         logger.lifecycle(move || {
             format!(
                 "sand rating: half_life={}s penalty={} max={} min_weight={} success_factor={} enabled={}",
@@ -714,40 +530,8 @@ pub(super) async fn run_server_inner() -> Result<()> {
     // directly dialed rotators (outermost gate + exits) get the post-restore
     // probes: an inner gate is reachable only through its prefix, and a
     // direct probe would falsely re-quarantine it.
-    let mut health_rotators: Vec<server::health::HealthGroup> = gate_levels
-        .iter()
-        .map(|(rank, rotator)| server::health::HealthGroup {
-            name: format!("gate{rank}"),
-            rotator: Arc::clone(rotator),
-        })
-        .collect();
-    for (name, rotator) in [("v6", &v6_rotator), ("v4", &v4_rotator)] {
-        if let Some(rotator) = rotator {
-            health_rotators.push(server::health::HealthGroup {
-                name: name.to_owned(),
-                rotator: Arc::clone(rotator),
-            });
-        }
-    }
-    let health_path = std::path::PathBuf::from(crate::config::HEALTH_PATH);
-    let health = (cfg_main.network.health_save_sec > 0
-        && cfg_main.network.quarantine_threshold > 0)
-        .then(|| {
-            server::health::start(
-                health_rotators.clone(),
-                directly_dialed_rotators(&gate_levels, &[v6_rotator.clone(), v4_rotator.clone()]),
-                pool.clone(),
-                health_path.clone(),
-                Duration::from_secs(cfg_main.network.health_save_sec),
-                Duration::from_secs(cfg_main.network.connect_timeout_sec.clamp(1, 3)),
-                logger.clone(),
-            )
-        });
-
-    let (health_saver, health_found) = match health {
-        Some((saver, found)) => (Some(saver), found),
-        None => (None, false),
-    };
+    let mut health = HealthKeeper::default();
+    let health_found = health.start(cfg_main, &routes, &pool, &logger);
 
     // In the background: the listener must bind at once, a refused
     // connection makes browsers mark the proxy failed for a long time.
@@ -755,51 +539,152 @@ pub(super) async fn run_server_inner() -> Result<()> {
     // very first instant after a restart can fail for reasons of the host
     // (network not settled yet), so with a picture the check is skipped.
     if cfg_main.network.quarantine_threshold > 0 && !health_found {
-        let rotators =
-            directly_dialed_rotators(&gate_levels, &[v6_rotator.clone(), v4_rotator.clone()]);
         tokio::spawn(quarantine_unreachable_at_start(
-            rotators,
+            routes.direct_rotators(),
             pool.clone(),
             logger.clone(),
             Duration::from_secs(cfg_main.network.connect_timeout_sec.clamp(1, 3)),
         ));
     }
 
-    let frag = Arc::new(cfg_main.tls_fragment.clone());
-    let network = Arc::new(cfg_main.network.clone());
+    let live = Arc::new(Live::new(routes));
+    let limits = Arc::new(Limits::new(&cfg_main.network));
+    let control = Arc::new(Control::new(cut.clone()));
+    let health = Arc::new(tokio::sync::Mutex::new(health));
 
-    let tls_connector = if has_https {
-        Some(Arc::new(resocks5_net::connect::make_tls_connector()))
-    } else {
-        None
-    };
+    let management = super::mcp_jack::start(super::mcp_jack::Parts {
+        main: cfg_main.clone(),
+        live: live.clone(),
+        pool: pool.clone(),
+        limits: limits.clone(),
+        control: control.clone(),
+        health: health.clone(),
+        logger: logger.clone(),
+    })
+    .await?;
+
+    let stopper = instance.map(|instance| {
+        let (instance, control) = (instance.clone(), control.clone());
+        tokio::spawn(async move {
+            loop {
+                let drop_connections = instance.stop_requested().await;
+                control.request(ServerExit::Stop { drop_connections });
+            }
+        })
+    });
+    let announce = instance.map(|instance| {
+        let instance = instance.clone();
+        let routes = live.load();
+        let record = Record {
+            pid: std::process::id(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            management: management
+                .as_ref()
+                .map_or_else(String::new, |m| m.address.to_string()),
+            started: unix_now(),
+            upstreams: routes.groups().iter().map(|(_, r)| r.len()).sum(),
+            accounts: routes.auth.users_count(),
+            ..Record::default()
+        };
+        move |listen: std::net::SocketAddr| {
+            instance.ready(&Record {
+                listen: listen.to_string(),
+                ..record
+            });
+        }
+    });
 
     let result = server::run_server(
-        auth,
-        gate_levels,
-        v6_rotator,
-        v4_rotator,
+        live.clone(),
         &local_addr,
         &logger,
-        banned,
-        pool,
-        frag,
-        network,
-        tls_connector,
-        Some(allowed_clients),
+        pool.clone(),
+        limits,
+        control,
+        move |address| {
+            if let Some(announce) = announce {
+                announce(address);
+            }
+        },
     )
     .await;
-
-    if let Some(saver) = health_saver {
-        saver.finish(&health_rotators, &health_path).await;
+    if let Some(stopper) = stopper {
+        stopper.abort();
     }
+    // Tunnels kept over a restart would keep this pool refilling.
+    if matches!(result, Ok(ServerExit::Restart { .. })) {
+        for rotator in live.load().direct_rotators() {
+            for proxy in rotator.all_proxies() {
+                pool.forget(proxy);
+            }
+        }
+    }
+
+    // The management listener is closed before a restart binds it again.
+    if let Some(management) = management {
+        management.stop().await;
+    }
+    health.lock().await.finish().await;
 
     // Flush whatever is still queued — run_server's own shutdown lines
     // included — before the runtime tears down: drop the last
     // `Arc<Logger>` (closing the channel) and join the drain task with
-    // a bounded wait.
-    shutdown_log_drain(logger, log_drain).await;
+    // a bounded wait. Tunnels kept over a restart still hold the logger;
+    // their drain task then lives on with them.
+    if matches!(result, Ok(ServerExit::Restart { .. })) {
+        drop(logger);
+        drop(log_drain);
+    } else {
+        shutdown_log_drain(logger, log_drain).await;
+    }
     result
+}
+
+/// The health saver of the routes in use.
+#[derive(Default)]
+pub(crate) struct HealthKeeper {
+    saver: Option<server::health::HealthSaver>,
+    groups: Vec<server::health::HealthGroup>,
+}
+
+impl HealthKeeper {
+    /// Saves the health of `routes` from now on. `true` when a saved picture
+    /// was put back.
+    pub(crate) fn start(
+        &mut self,
+        cfg_main: &crate::config::MainConfig,
+        routes: &Routes,
+        pool: &Arc<resocks5_net::pool::ProxyPool>,
+        logger: &Arc<logger::Logger>,
+    ) -> bool {
+        self.groups = routes.health_groups();
+        if cfg_main.network.health_save_sec == 0 || cfg_main.network.quarantine_threshold == 0 {
+            return false;
+        }
+        let (saver, found) = server::health::start(
+            self.groups.clone(),
+            routes.direct_rotators(),
+            pool.clone(),
+            std::path::PathBuf::from(crate::config::HEALTH_PATH),
+            Duration::from_secs(cfg_main.network.health_save_sec),
+            Duration::from_secs(cfg_main.network.connect_timeout_sec.clamp(1, 3)),
+            logger.clone(),
+        );
+        self.saver = Some(saver);
+        found
+    }
+
+    /// Writes the last picture and stops saving.
+    pub(crate) async fn finish(&mut self) {
+        if let Some(saver) = self.saver.take() {
+            saver
+                .finish(
+                    &self.groups,
+                    std::path::Path::new(crate::config::HEALTH_PATH),
+                )
+                .await;
+        }
+    }
 }
 
 /// Right after startup: one TCP connect to every upstream, all at once,

@@ -28,7 +28,7 @@
 # the self-test uses it to feed cases without a git history.
 set -eu
 
-ALL_ROWS="lean pool tls pool-tls serde rating rotator zeroize test-instrumentation secure-auth default all"
+ALL_ROWS="lean pool tls pool-tls serde rating rotator zeroize test-instrumentation secure-auth mcp-jack default all"
 
 row_args() {
   case "$1" in
@@ -41,9 +41,10 @@ row_args() {
     rotator) echo "--no-default-features --features rotator" ;;
     zeroize) echo "--no-default-features --features zeroize" ;;
     secure-auth) echo "--no-default-features --features secure-auth" ;;
+    mcp-jack) echo "--no-default-features --features mcp-jack-client" ;;
     test-instrumentation) echo "--no-default-features --features test-instrumentation" ;;
     default) echo "" ;;
-    all) echo "--features pool,tls,serde,rating,rotator,zeroize,test-instrumentation,secure-auth" ;;
+    all) echo "--features pool,tls,serde,rating,rotator,zeroize,test-instrumentation,secure-auth,mcp-jack-client" ;;
     *) return 1 ;;
   esac
 }
@@ -218,6 +219,26 @@ expect run_installers=true
 expect run_unification=true
 expect run_release_lane=true
 
+# online management -> its SDK tests and the app tests that drive it
+files crates/resocks5-net/src/mcp_jack/server.rs
+case sdk-mcp-jack
+expect run_net=true
+expect net_test_args=-- mcp_jack::
+expect run_test=true
+expect test_filter=-- cli:: server::
+
+# app integration tests run when they change
+files crates/resocks5/tests/mcp_jack_e2e.rs
+case app-integration
+expect run_test=true
+expect test_filter=-- cli:: server::
+
+# app start-up -> the server tests and the start/stop tests
+files crates/resocks5/src/server/bootstrap/startup.rs
+case app-startup
+expect run_test=true
+expect test_filter=-- cli:: server::
+
 # docs-only -> nothing but the always-on structure job
 files CHANGELOG.md
 case docs-only
@@ -361,6 +382,22 @@ if [ "$full" = false ]; then
       # gate is the feature-unification job alone.
       tests/feature_unification/*)
         uni_touched=true
+        ;;
+      # Online management: the SDK module and the app tests that drive it.
+      crates/resocks5-net/src/mcp_jack/*)
+        rust=true
+        net_f="$net_f mcp_jack::"
+        app_f="$app_f cli:: server::"
+        ;;
+      # Start-up also decides what `start`, `stop` and `status` see.
+      crates/resocks5/src/server/bootstrap/*)
+        rust=true
+        app_f="$app_f cli:: server::"
+        ;;
+      # Integration tests of the app name their modules `cli` and `server`.
+      crates/resocks5/tests/*)
+        rust=true
+        app_f="$app_f cli:: server::"
         ;;
       crates/resocks5-net/*)
         rust=true

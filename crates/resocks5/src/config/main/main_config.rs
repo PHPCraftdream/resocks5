@@ -51,6 +51,52 @@ pub struct MainConfig {
     /// widen the global one.
     #[serde(default = "default_allowed_clients")]
     pub allowed_clients: String,
+    /// Online management over mcp-jack; off by default.
+    #[serde(default)]
+    pub mcp_jack: McpJackConfig,
+}
+
+/// The `mcp_jack:` section: the management listener of the running server.
+/// mcp-jack is not MCP: only its signed clients can talk to it.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct McpJackConfig {
+    pub enabled: bool,
+    /// `host:port` of the management listener.
+    pub listen: String,
+    /// Private directory with the server key, the registry of client keys and
+    /// the audit log; made by `resocks5 mcp-jack init`.
+    pub dir: String,
+    /// Name of this server that clients sign; not derived from the address.
+    pub audience: String,
+    /// `required`, `optional` or `off`. Without `required` the bodies are
+    /// readable on the wire, so put TLS in front for anything but loopback.
+    pub encryption: String,
+    pub max_connections: usize,
+}
+
+impl Default for McpJackConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: "127.0.0.1:20083".to_string(),
+            dir: "mcp-jack".to_string(),
+            audience: "resocks5".to_string(),
+            encryption: "required".to_string(),
+            max_connections: 32,
+        }
+    }
+}
+
+impl McpJackConfig {
+    pub fn encryption(&self) -> anyhow::Result<resocks5_net::mcp_jack::Encryption> {
+        resocks5_net::mcp_jack::Encryption::parse(&self.encryption).ok_or_else(|| {
+            anyhow::anyhow!(
+                "mcp_jack.encryption is {:?}; it must be required, optional or off",
+                self.encryption
+            )
+        })
+    }
 }
 
 fn default_listen_host() -> String {

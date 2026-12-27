@@ -99,6 +99,21 @@ file_log: {
     path: "resocks5.log"
     also_console: true
 }
+
+## Online management over mcp-jack: signed requests of registered keys, admin
+## keys may change everything (configs, accounts, upstreams, restart).
+## mcp-jack is NOT MCP; use `resocks5 mcp-jack …`. Run `resocks5 mcp-jack init`
+## once before enabling.
+mcp_jack: {
+    enabled: false
+    listen: 127.0.0.1:20083
+    dir: mcp-jack
+    audience: resocks5
+    ## required: bodies are encrypted, no TLS needed. optional | off: only for
+    ## loopback or behind TLS.
+    encryption: required
+    max_connections: 32
+}
 "#;
 const OLD_SOCKS5_V4_PATH: &str = "socks5_ipv4_list.txt";
 const OLD_SOCKS5_V6_PATH: &str = "socks5_ipv6_list.txt";

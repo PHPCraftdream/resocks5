@@ -27,16 +27,21 @@ TCP keepalive, pre-connect pool, recovery SNI/Host, TLS fragmentation и лог�
     version,
     after_help = "\
 ПРИМЕРЫ:
-  resocks5                           запуск из текущего каталога
+  resocks5 start                     запустить в фоне из любого каталога
+  resocks5 status | stop | restart   состояние, остановка, перезапуск
+  resocks5                           запуск на переднем плане из текущего каталога
   resocks5 config                    полный справочник без запуска сервера
   resocks5 users add alice            создать аккаунт, запросить пароль
   resocks5 users direct alice         самостоятельный прокси без upstream
   resocks5 users pool alice           вернуть аккаунт в upstream-режим
   resocks5 users --help               все операции с аккаунтами
+  resocks5 mcp-jack init             ключи онлайн-управления
+  resocks5 mcp-jack status           состояние работающего сервера
+  resocks5 mcp-jack --help           все команды управления (mcp-jack, не MCP)
 
 --help показывает полный справочник, -h — краткую справку.
 По умолчанию anonymous разрешён (auth.allow_anonymous=true); auth.secure_only=true разрешает только наш метод (0x80 / Resocks5-Secure).
-После изменения конфигов/аккаунтов нужен перезапуск. Паролей в CLI-флагах нет.",
+После изменения конфигов/аккаунтов: `resocks5 restart` (или `resocks5 mcp-jack reload`). Паролей в CLI-флагах нет.",
     after_long_help = DOCS
 )]
 pub struct Cli {

@@ -15,7 +15,12 @@ use clap::Parser;
 fn main() -> Result<()> {
     let args = cli::Cli::parse();
     match args.command {
+        Some(cli::Command::Start { dir }) => cli::service::start(dir),
+        Some(cli::Command::Stop { dir, now }) => cli::service::stop(dir, now),
+        Some(cli::Command::Restart { dir, now }) => cli::service::restart(dir, now),
+        Some(cli::Command::Status { dir }) => cli::service::status(dir),
         Some(cli::Command::Users { action }) => cli::run_user_command(action),
+        Some(cli::Command::McpJack(command)) => cli::run_mcp_jack(command),
         Some(cli::Command::Config) => {
             cli::print_config_docs();
             Ok(())

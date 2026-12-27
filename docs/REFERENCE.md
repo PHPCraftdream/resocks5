@@ -43,13 +43,19 @@ installed GitHub latest release may be older than `main`. Binary version:
   access denied, 407 asks for authentication (RFC 9110 §15.5.8).
 - An HTTPS upstream means TLS to the upstream proxy, not an HTTPS listener.
   A private certificate authority, inbound TLS, UDP, automatic system-service
-  creation and automatic config reloading are not provided by this binary.
+  creation and watching config files for changes are not provided by this
+  binary. A running server is changed and restarted online over mcp-jack
+  (section 8).
 
 ## 2. Commands and account management
 
 | Command | Action and details |
 |---------|--------------------|
-| `resocks5` | Load the configs from the cwd and start the listener; exit with an error if there is no usable route. |
+| `resocks5` | Load the configs from the cwd and serve in the foreground; exit with an error if there is no usable route. |
+| `resocks5 start [--dir DIR]` | Start the server in the background (see below). |
+| `resocks5 stop [--dir DIR] [--now]` | Stop it; open tunnels get up to 30 s, `--now` cuts them. |
+| `resocks5 restart [--dir DIR] [--now]` | Check the configs, stop, start; a stopped server is started. |
+| `resocks5 status [--dir DIR]` | Pid, version, listener, uptime; exit code 3 when stopped. |
 | `resocks5 -h` | Short help. |
 | `resocks5 --help` | Commands and the full embedded reference. |
 | `resocks5 --version` | Binary version; the short form is `-V`. |
@@ -65,6 +71,29 @@ installed GitHub latest release may be older than `main`. Binary version:
 | `resocks5 users disable <name>` | Forbid authentication; the external refusal does not reveal whether the account is unknown or disabled. |
 | `resocks5 users direct <name>` | Enable a direct connection from the server IP for this account. |
 | `resocks5 users pool <name>` | Return the account to upstream routing. |
+| `resocks5 mcp-jack` | Online management over mcp-jack (section 8); a subcommand is required. |
+| `resocks5 mcp-jack init` | Create the server key, the key registry and the administrator's client config. |
+
+### Running in the background
+
+`resocks5 start` works from any directory right after installation. The
+settings directory is `--dir`, else `RESOCKS5_HOME`, else the current
+directory when it already holds resocks5 configs, else the personal one:
+`~/.config/resocks5` (`$XDG_CONFIG_HOME`), `%APPDATA%\resocks5` on Windows,
+`~/Library/Application Support/resocks5` on macOS. Missing configs are
+created there. A server started this way serves even before any upstream is
+configured (requests are refused until then), so that it can be set up.
+
+Its console output goes to `resocks5.out.log` in that directory (the previous
+run to `resocks5.out.log.old`). `resocks5.run`, `resocks5.run.lock` and
+`resocks5.stop` there are how `stop` and `status` find it; a server started in
+the foreground is seen the same way. `restart` puts a newly installed binary
+into use; `resocks5 mcp-jack restart` (section 8) restarts the running one in
+place. Starting at boot is not set up by these commands: use the service
+manager of the system.
+
+After a first `resocks5 start`, `users` and `mcp-jack` run from a directory
+without configs act on the personal directory too.
 
 Every command has `--help`, for example `resocks5 users direct --help`.
 A name at creation: 1–255 bytes, no `:`; names are compared case-sensitively.
@@ -76,10 +105,11 @@ logs.
 The `users` commands work only with `resocks5.users.ktav` in the cwd,
 creating it when needed: a broken main/proxy_list does not prevent account
 management. Changes are written atomically under an inter-process lock. A
-running server needs a restart to apply them: it holds a snapshot of the
-accounts, policies and configuration taken at startup, not a hot reload. The
+running server holds a snapshot of the accounts, policies and configuration:
+it takes new ones on a restart, or on `resocks5 mcp-jack reload`. The
 exception is the password written by an init claim inside the current
-process.
+process. `resocks5 mcp-jack account …` changes the accounts of a running
+server and applies them at once.
 
 ### Standalone proxy without upstreams
 
@@ -171,6 +201,7 @@ its Default.
 | `pool` | object | see below | Pre-opened TCP connections to upstreams. |
 | `tls_fragment` | object | see below | Splitting the first TLS ClientHello in forwarded traffic. |
 | `network` | object | see below | Timeouts, limits and sand-rating. |
+| `mcp_jack` | object | see section 8 | Online management over mcp-jack; off by default. |
 
 An invalid regular expression prevents the server from starting. A rule such
 as `^10\.` filters target strings that begin with `10.`, but does not forbid
@@ -596,8 +627,9 @@ with credentials and configs in logs or repositories.
 
 - Official archives: Linux x86_64 and arm64 (static musl — runs on any
   distribution, Alpine included), macOS Intel/Apple Silicon, Windows x86_64
-  (static CRT, no VC++ Redistributable). There is no native Windows ARM64
-  archive yet. Static Linux archives appeared in 0.4.0; 0.3.0 and earlier
+  and arm64 (static CRT, no VC++ Redistributable); releases without the
+  Windows ARM64 archive install the x86_64 one there. Static Linux archives
+  appeared in 0.4.0; 0.3.0 and earlier
   have only the glibc archive `x86_64-unknown-linux-gnu`, which does not
   promise compatibility with all old glibc versions. The container image
   remains an alternative.
@@ -605,9 +637,10 @@ with credentials and configs in logs or repositories.
   release, pin the tag and verify the SHA-256 from sha256sums.txt. Checksums
   protect the download but do not replace trust in the publisher.
 - Without administrator rights: `~/.local/bin` or
-  `%LOCALAPPDATA%\resocks5\bin`. Alternative: `sh install.sh /path/to/bin` or
-  PowerShell `-InstallDir`. PATH is not changed automatically; the commands
-  to add it are in the README.
+  `%LOCALAPPDATA%\resocks5\bin`. Both installers take a directory, a version,
+  a mirror (`--base-url`/`-BaseUrl`), a local unpacked archive, quiet mode and
+  uninstall; `--help`/`-Help` lists the options, the README has the table.
+  PATH is changed only with `-AddToPath`.
 - An upgrade does not stop the server. Unix renames atomically; the old inode
   stays with the process. Windows renames the old exe to its own
   `.resocks5-old-<GUID>.exe`, publishes the new one and on error tries to
@@ -624,8 +657,10 @@ with credentials and configs in logs or repositories.
   `127.0.0.1:20082:20082` until auth/firewall are configured.
 - Ctrl+C, and on Unix also SIGTERM, close the listener and give active
   tunnels up to 30 seconds to finish. Forced process termination is not a
-  graceful shutdown. SIGHUP/hot reload and daemon/service commands are not
-  provided; supervision is configured separately by OS means.
+  graceful shutdown. `resocks5 stop` does the same on every system,
+  `resocks5 stop --now` skips the wait. SIGHUP is not handled; a reload goes
+  over mcp-jack (section 8). Autostart and supervision are configured
+  separately by OS means.
 - Legacy: when the new files are absent, `resocks5.conf` and the old SOCKS
   lists `socks5_ipv4_list.txt`/`socks5_ipv6_list.txt` are migrated. The old
   files stay in place; delete them after checking the result, not in
@@ -659,3 +694,108 @@ with credentials and configs in logs or repositories.
 The README has installation commands and quick scenarios.
 docs/ARCHITECTURE.md describes the implementation and algorithms;
 SECURITY.md covers vulnerability reports.
+
+## 8. Online management over mcp-jack
+
+The running server can be managed over the network with
+[mcp-jack](https://github.com/PHPCraftdream/mcp-jack): every request is signed
+with a registered Ed25519 key, every answer with the server key, and bodies are
+encrypted. **mcp-jack is not MCP**: MCP clients (editors, assistants) cannot
+talk to it. Use `resocks5 mcp-jack …` or a program built on the mcp-jack SDK.
+
+### Setting it up
+
+1. `resocks5 mcp-jack init` in the server's working directory. It creates
+   `mcp-jack/server.seed`, `mcp-jack/state.json` and the administrator's
+   client config `mcp-jack/clients/admin/client.json` with its key.
+2. Set `mcp_jack.enabled: true` in `resocks5.main.ktav` and start the server.
+3. `resocks5 mcp-jack status`.
+
+| Field | Type | Default | Meaning |
+|-------|------|---------|---------|
+| `mcp_jack.enabled` | bool | false | Listen for management requests. The directory must be initialized first. |
+| `mcp_jack.listen` | String | `"127.0.0.1:20083"` | `host:port` of the management listener. |
+| `mcp_jack.dir` | String | `"mcp-jack"` | Server key, key registry, `audit.jsonl` and `dir.lock`; relative to the cwd. |
+| `mcp_jack.audience` | String | `"resocks5"` | Server name that clients sign; a request signed for another name is refused. |
+| `mcp_jack.encryption` | String | `"required"` | `required`: bodies are encrypted, no TLS needed. `optional`, `off`: only on loopback or behind TLS. |
+| `mcp_jack.max_connections` | usize | 32 | Simultaneous management connections. |
+
+### Who may do what
+
+A key is either an administrator or a reader. A reader may only call
+`server.status` and `upstream.list`. An administrator may do everything below,
+including reading upstream passwords, stopping the server and managing other
+keys: treat an administrator's `client.seed` like a root password. Through the
+configs an administrator reaches whatever the server's OS user can (for
+example the log file path), so run the server under its own user. Every
+administrator call is written to `audit.jsonl`.
+
+### Keys and credentials
+
+| Command | Action |
+|---------|--------|
+| `resocks5 mcp-jack creds` | Offline key management; needs a stopped server. |
+| `resocks5 mcp-jack creds add <name> [--admin] [--out DIR] [--url URL]` | New key and client config bundle; the private key is in the bundle. |
+| `resocks5 mcp-jack creds list` | Names, roles and kids. |
+| `resocks5 mcp-jack creds set-admin <name> <true\|false>` | Change the role. |
+| `resocks5 mcp-jack creds revoke <name>` | Remove the key. |
+| `resocks5 mcp-jack invite --out FILE [--ttl-seconds N]` | One-time administrator invite; also restores lost access. |
+| `resocks5 mcp-jack admin <command>` | The protocol's own commands against a running server: `keygen user`, `enroll`, `whoami`, `key-rotate`, `user-list`, `user-get`, `user-create`, `user-set-admin`, `user-revoke`, `invite-create`, `invite-list`, `invite-list-used`, `invite-revoke`. `admin help` shows the options. |
+
+To give access to another machine without copying a private key: there,
+`resocks5 mcp-jack admin keygen user`; here,
+`resocks5 mcp-jack admin invite-create`; there,
+`resocks5 mcp-jack admin enroll` with a client config of its own. The client
+config is one JSON object: `version` 1, `endpoint`, `aud`,
+`server_public_key`, `server_kid`, `key_file` (absolute), `key_format`
+(`raw-seed`), `call_timeout_ms`, `encryption`. The server prints its public
+key at `init`.
+
+A bundle made on the server works from another machine when both files are
+copied into one directory and `endpoint` points at the server. To reach it
+from outside, set `mcp_jack.listen` to a public address, keep
+`encryption: required` and limit the port with a firewall: signature checks
+cost CPU and unauthenticated requests are not rate limited.
+
+### Managing a running server
+
+All these commands take `--client FILE` (default
+`mcp-jack/clients/admin/client.json`); offline commands take `--dir DIR`.
+
+| Command | Action |
+|---------|--------|
+| `resocks5 mcp-jack tools` | Every tool with its arguments. |
+| `resocks5 mcp-jack call <tool> [--args JSON \| --args-file FILE]` | Call any tool. |
+| `resocks5 mcp-jack status` | Version, pid, uptime, load, upstreams per group. |
+| `resocks5 mcp-jack reload` | Read the configs again and apply them without dropping tunnels; lists settings that need a restart. |
+| `resocks5 mcp-jack restart [--drop-connections] [--allow-lockout]` | Check the configs, then restart inside the process (same pid, same binary). Open tunnels finish on their own unless dropped. |
+| `resocks5 mcp-jack shutdown` | Stop the process gracefully; only a service manager starts it again. |
+| `resocks5 mcp-jack logs [--lines N]` | Last log lines, with `file_log.enabled`. |
+| `resocks5 mcp-jack upstream` | Upstream commands; a subcommand is required. |
+| `resocks5 mcp-jack upstream list` | Upstreams of every group with their health. |
+| `resocks5 mcp-jack upstream add <list> <entry>` | Add to `socks5_v4`, `socks5_v6`, `http_v4`, `http_v6`, `https_v4` or `https_v6` and apply. |
+| `resocks5 mcp-jack upstream remove <list> <host> <port> [--user U]` | Remove and apply. |
+| `resocks5 mcp-jack upstream quarantine <host> <port>` | Out of rotation until a probe succeeds. |
+| `resocks5 mcp-jack upstream release <host> <port>` | Back into rotation. |
+| `resocks5 mcp-jack account` | Proxy accounts; a subcommand is required. |
+| `resocks5 mcp-jack account list` | Accounts without hashes. |
+| `resocks5 mcp-jack account add <name>` | New account; the password is prompted. |
+| `resocks5 mcp-jack account add-init <name>` | The first login sets the password. |
+| `resocks5 mcp-jack account set-password <name>` | The password is prompted. |
+| `resocks5 mcp-jack account update <name> [--enabled B] [--direct B] [--allowed-clients R]` | Change and apply; an empty rule removes it. |
+| `resocks5 mcp-jack account remove <name>` | Delete and apply. |
+| `resocks5 mcp-jack config` | Server configs; a subcommand is required. |
+| `resocks5 mcp-jack config get` | The main config as JSON. |
+| `resocks5 mcp-jack config set <setting> <value> [--no-apply]` | One setting by dotted name, comments kept; `null` restores the default. |
+| `resocks5 mcp-jack config read <file>` | Text of `main` or `proxy_list`. |
+| `resocks5 mcp-jack config write <file> <path> [--no-apply]` | Replace the file; refused if a server could not start with it. |
+
+Settings bound at start need `restart`: `port`, `listen_host`, `log`,
+`file_log`, `pool`, `mcp_jack`, `network.max_concurrent_clients`,
+`network.max_concurrent_direct`, `network.max_per_upstream`. A restart runs
+the same binary: to install a new version, stop the process and start it again.
+Open tunnels of a removed or disabled account stay until they end;
+`restart --drop-connections` cuts them.
+
+The replay protection of signed requests is kept in memory: a request captured
+on the wire could be accepted once more within 30 seconds after a restart.

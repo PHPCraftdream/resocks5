@@ -1,22 +1,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use regex::RegexSet;
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use tokio_rustls::TlsConnector;
-
-use crate::auth::AuthState;
-use crate::config::AllowedClients;
-use crate::config::{NetworkConfig, TlsFragmentConfig};
 use crate::logger::Logger;
+use crate::server::connect::routes::{Control, Limits, Live, ServerExit};
 use crate::server::handle_client;
-use resocks5_net::chain::GateLevels;
 use resocks5_net::connect::tcp_keepalive::set_keepalive;
 use resocks5_net::pool::ProxyPool;
-use resocks5_net::rotator::ProxyRotator;
 
 /// Grace period for in-flight tunnels to finish after Ctrl+C before
 /// the runtime is torn down. Long enough that an open browser request
@@ -48,28 +40,17 @@ fn deadline_after_now(secs: u64) -> tokio::time::Instant {
         .unwrap_or_else(|| now + Duration::from_secs(FAR_FUTURE_SEC))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn run_server(
-    auth: Arc<AuthState>,
-    gate_rotator: Arc<GateLevels>,
-    v6_rotator: Option<Arc<ProxyRotator>>,
-    v4_rotator: Option<Arc<ProxyRotator>>,
+pub(crate) async fn run_server(
+    live: Arc<Live>,
     local_addr: &str,
     logger: &Arc<Logger>,
-    banned: Arc<RegexSet>,
     pool: Arc<ProxyPool>,
-    frag: Arc<TlsFragmentConfig>,
-    network: Arc<NetworkConfig>,
-    tls_connector: Option<Arc<TlsConnector>>,
-    allowed_clients: Option<Arc<AllowedClients>>,
-) -> anyhow::Result<()> {
-    network.validate().map_err(|e| {
-        anyhow::anyhow!(
-            "invalid `{}` (network section): {e}",
-            crate::config::MAIN_PATH
-        )
-    })?;
+    limits: Arc<Limits>,
+    control: Arc<Control>,
+    ready: impl FnOnce(std::net::SocketAddr),
+) -> anyhow::Result<ServerExit> {
     let listener = TcpListener::bind(local_addr).await?;
+    ready(listener.local_addr()?);
     let local_addr_for_log = local_addr.to_string();
     logger.lifecycle(move || {
         format!(
@@ -77,6 +58,7 @@ pub async fn run_server(
             local_addr_for_log
         )
     });
+    let auth = live.load().auth.clone();
     let users_n = auth.users_count();
     let allow_anon = auth.allow_anonymous;
     logger.lifecycle(move || match (users_n == 0, allow_anon) {
@@ -95,29 +77,20 @@ pub async fn run_server(
         ),
     });
 
-    let max_clients = network.max_concurrent_clients;
-    let limiter = Arc::new(Semaphore::new(max_clients));
-    {
-        let cap = max_clients;
-        logger.lifecycle(move || {
-            format!(
-                "Concurrency: max {} simultaneous client tunnels (excess rejected)",
-                cap
-            )
-        });
-    }
-
-    let max_direct = network.max_concurrent_direct;
-    let direct_limiter = Arc::new(Semaphore::new(max_direct));
-    {
-        let cap = max_direct;
-        logger.lifecycle(move || {
-            format!(
-                "Direct cap: max {} simultaneous bypass tunnels (excess rejected after auth)",
-                cap
-            )
-        });
-    }
+    let max_clients = limits.max_clients;
+    logger.lifecycle(move || {
+        format!(
+            "Concurrency: max {} simultaneous client tunnels (excess rejected)",
+            max_clients
+        )
+    });
+    let max_direct = limits.max_direct;
+    logger.lifecycle(move || {
+        format!(
+            "Direct cap: max {} simultaneous bypass tunnels (excess rejected after auth)",
+            max_direct
+        )
+    });
 
     // Active per-connection tasks. JoinSet lets us drain them on
     // shutdown without polling — `join_next().await` resolves as each
@@ -138,7 +111,7 @@ pub async fn run_server(
     #[cfg(not(unix))]
     let mut sigterm = ();
 
-    loop {
+    let exit = loop {
         // Drop already-finished tasks from the set every loop iteration
         // so it doesn't grow unboundedly with completed handlers. (The
         // permit-via-Semaphore enforces the live cap, but this keeps
@@ -168,24 +141,26 @@ pub async fn run_server(
                     }
                 };
 
+                // The routes this connection is served with; a reload does
+                // not change them under it.
+                let routes = live.load();
+
                 // Global filter: right after accept, BEFORE spawn,
                 // nodelay/keepalive and the permit. Peer is TCP only;
                 // fail-closed if the address is unavailable.
-                if let Some(rule) = &allowed_clients {
-                    let peer = client_stream.peer_addr().ok().map(|a| a.ip());
-                    if peer.is_none_or(|ip| !rule.matches(ip)) {
-                        logger.connection_error(|| {
-                            format!(
-                                "client IP {peer:?} rejected by global allowed_clients — \
-                                 dropping new connection"
-                            )
-                        });
-                        drop(client_stream);
-                        continue;
-                    }
+                let peer = client_stream.peer_addr().ok().map(|a| a.ip());
+                if peer.is_none_or(|ip| !routes.allowed_clients.matches(ip)) {
+                    logger.connection_error(|| {
+                        format!(
+                            "client IP {peer:?} rejected by global allowed_clients — \
+                             dropping new connection"
+                        )
+                    });
+                    drop(client_stream);
+                    continue;
                 }
 
-                let client_deadline = deadline_after_now(network.client_protocol_timeout_sec);
+                let client_deadline = deadline_after_now(routes.network.client_protocol_timeout_sec);
 
                 // TCP_NODELAY on the accepted client — SOCKS5/HTTP
                 // handshake is ~5 tiny writes; Nagle would add ~40 ms
@@ -194,12 +169,12 @@ pub async fn run_server(
                 // Keepalive on client side too, so the kernel handles
                 // dead clients without our application-layer code
                 // having to detect it.
-                let _ = set_keepalive(&client_stream, network.tcp_keepalive_sec);
+                let _ = set_keepalive(&client_stream, routes.network.tcp_keepalive_sec);
 
                 // Non-blocking permit acquisition: at capacity we drop
                 // the new connection immediately rather than queueing,
                 // which would translate the load spike into latency.
-                let permit = match limiter.clone().try_acquire_owned() {
+                let permit = match limits.clients.clone().try_acquire_owned() {
                     Ok(p) => p,
                     Err(_) => {
                         logger.connection_error(|| {
@@ -214,54 +189,56 @@ pub async fn run_server(
                     }
                 };
 
-                let auth_clone = auth.clone();
-                let v6_rotator_clone = v6_rotator.clone();
-                let gate_rotator_clone = gate_rotator.clone();
-                let v4_rotator_clone = v4_rotator.clone();
                 let logger_clone = logger.clone();
-                let banned_clone = banned.clone();
                 let pool_clone = pool.clone();
-                let frag_clone = frag.clone();
-                let network_clone = network.clone();
-                let tls_clone = tls_connector.clone();
-                let direct_limiter_clone = direct_limiter.clone();
-                let allowed_clone = allowed_clients.clone();
+                let direct_limiter_clone = limits.direct.clone();
+                let mut cut = control.cut_signal();
                 tasks.spawn(async move {
                     let _permit = permit;
-                    if let Err(e) = handle_client(
-                        client_stream,
-                        &auth_clone,
-                        &gate_rotator_clone,
-                        &v6_rotator_clone,
-                        &v4_rotator_clone,
-                        &logger_clone,
-                        &banned_clone,
-                        &pool_clone,
-                        &frag_clone,
-                        &network_clone,
-                        tls_clone.as_deref(),
-                        &direct_limiter_clone,
-                        &allowed_clone,
-                        client_deadline,
-                    )
-                    .await
-                    {
-                        if is_peer_disconnect(&e) {
-                            logger_clone.client_disconnect(
-                                || format!("Error handling connection: {}", e),
-                            );
-                        } else {
-                            logger_clone.connection_error(
-                                || format!("Error handling connection: {}", e),
-                            );
+                    let allowed = Some(routes.allowed_clients.clone());
+                    let served = async {
+                        if let Err(e) = handle_client(
+                            client_stream,
+                            &routes.auth,
+                            &routes.gates,
+                            &routes.v6,
+                            &routes.v4,
+                            &logger_clone,
+                            &routes.banned,
+                            &pool_clone,
+                            &routes.frag,
+                            &routes.network,
+                            routes.tls.as_deref(),
+                            &direct_limiter_clone,
+                            &allowed,
+                            client_deadline,
+                        )
+                        .await
+                        {
+                            if is_peer_disconnect(&e) {
+                                logger_clone.client_disconnect(
+                                    || format!("Error handling connection: {}", e),
+                                );
+                            } else {
+                                logger_clone.connection_error(
+                                    || format!("Error handling connection: {}", e),
+                                );
+                            }
                         }
+                    };
+                    // Dropping the handler closes both ends of the tunnel.
+                    tokio::select! {
+                        () = served => {}
+                        _ = cut.changed() => {}
                     }
                 });
             }
 
             _ = tokio::signal::ctrl_c() => {
                 log_shutdown_trigger(logger, tasks.len(), "Ctrl+C");
-                break;
+                break ServerExit::Stop {
+                    drop_connections: false,
+                };
             }
 
             // SIGTERM (unix only — `sigterm_fired` never resolves
@@ -270,13 +247,34 @@ pub async fn run_server(
             // sequence after the loop.
             _ = sigterm_fired(&mut sigterm) => {
                 log_shutdown_trigger(logger, tasks.len(), "SIGTERM");
-                break;
+                break ServerExit::Stop {
+                    drop_connections: false,
+                };
+            }
+
+            exit = control.requested() => {
+                match exit {
+                    ServerExit::Stop { .. } => {
+                        log_shutdown_trigger(logger, tasks.len(), "management stop");
+                    }
+                    ServerExit::Restart { .. } => {
+                        logger.lifecycle(|| "Restarting on a management request…".to_string());
+                    }
+                }
+                break exit;
             }
         }
-    }
+    };
 
     // Close the listener immediately so no new client can sneak in.
     drop(listener);
+
+    // A restart does not wait for open tunnels: they finish on their own,
+    // unless the request has cut them already (`Control::request`).
+    if let ServerExit::Restart { .. } = exit {
+        tasks.detach_all();
+        return Ok(exit);
+    }
 
     // Drain active handlers with a deadline. After it expires whatever
     // is still running gets aborted by the runtime when this function
@@ -288,7 +286,7 @@ pub async fn run_server(
     };
     let _ = tokio::time::timeout(Duration::from_secs(SHUTDOWN_DRAIN_SEC), drain).await;
     logger.lifecycle(|| "Shutdown complete.".to_string());
-    Ok(())
+    Ok(exit)
 }
 
 /// Inspect one finished connection-handler task instead of discarding

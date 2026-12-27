@@ -12,7 +12,7 @@ use crate::config::{self, User, UserEdit, UsersConfig};
 /// One logical change to the users file. Built against the state loaded
 /// at startup, but applied against the CURRENT on-disk state at commit
 /// time — see `commit_op_to`.
-enum UserOp {
+pub(crate) enum UserOp {
     /// Add a user with a real Argon2id hash.
     Add(User),
     /// Add a user with the `hash: "init"` placeholder — the first
@@ -33,6 +33,10 @@ enum UserOp {
         name: String,
         direct: bool,
     },
+    SetAllowed {
+        name: String,
+        rule: Option<String>,
+    },
 }
 
 // Manual impl instead of `#[derive(Debug)]` so password hashes are
@@ -48,6 +52,7 @@ impl std::fmt::Debug for UserOp {
                 write!(f, "SetEnabled({name}, {enabled})")
             }
             UserOp::SetDirect { name, direct } => write!(f, "SetDirect({name}, {direct})"),
+            UserOp::SetAllowed { name, .. } => write!(f, "SetAllowed({name})"),
         }
     }
 }
@@ -61,9 +66,11 @@ impl std::fmt::Debug for UserOp {
 /// created here: a users subcommand has no use for them, and a broken
 /// sibling file must not break user management.
 pub fn run_user_command(action: UserAction) -> Result<()> {
-    let users = config::load_or_init::load_or_init_users_at(Path::new(config::USERS_PATH))?;
+    let dir = crate::cli::service::home::settings_dir()?;
+    let path = dir.join(config::USERS_PATH);
+    let users = config::load_or_init::load_or_init_users_at(&path)?;
 
-    let cost = || config::cost_for_cli(Path::new(config::MAIN_PATH));
+    let cost = || config::cost_for_cli(&dir.join(config::MAIN_PATH));
     let op = match action {
         UserAction::Add { name } => add_user(&users, &name, cost())?,
         UserAction::AddInit { name } => add_init_user(&users, &name)?,
@@ -79,7 +86,7 @@ pub fn run_user_command(action: UserAction) -> Result<()> {
         UserAction::Pool { name } => set_direct(&users, &name, false)?,
     };
 
-    commit_op_to(Path::new(config::USERS_PATH), &op)
+    commit_op_to(&path, &op)
 }
 
 fn add_user(users: &UsersConfig, name: &str, cost: KdfParams) -> Result<UserOp> {
@@ -92,7 +99,7 @@ fn add_user(users: &UsersConfig, name: &str, cost: KdfParams) -> Result<UserOp> 
     Ok(UserOp::Add(build_added_user(name, hash)))
 }
 
-fn build_added_user(name: &str, hash: String) -> User {
+pub(crate) fn build_added_user(name: &str, hash: String) -> User {
     User {
         name: name.to_string(),
         hash,
@@ -192,7 +199,7 @@ fn commit_op_to(path: &Path, op: &UserOp) -> Result<()> {
 /// CLI invocation may have made another edit. Writing that stale
 /// snapshot back would silently revert those changes, so the operation
 /// is applied to what the file actually contains right now.
-fn commit_op_locked(path: &Path, op: &UserOp) -> Result<()> {
+pub(crate) fn commit_op_locked(path: &Path, op: &UserOp) -> Result<()> {
     let _lock = UsersFileLock::acquire(path).with_context(|| format!("lock {}", path.display()))?;
     let (source, mut fresh) = UsersConfig::read_source(path)?;
     let edit = apply_op(op, &mut fresh)?;
@@ -230,6 +237,11 @@ fn apply_op(op: &UserOp, users: &mut UsersConfig) -> Result<UserEdit> {
             users.users[pos].direct = *direct;
             Ok(UserEdit::Direct(pos))
         }
+        UserOp::SetAllowed { name, rule } => {
+            let pos = user_position(users, name)?;
+            users.users[pos].allowed_clients = rule.clone();
+            Ok(UserEdit::AllowedClients(pos))
+        }
     }
 }
 
@@ -254,6 +266,9 @@ fn report(op: &UserOp) {
             name,
             if *direct { "direct" } else { "pool-routed" }
         ),
+        UserOp::SetAllowed { name, .. } => {
+            println!("Updated allowed_clients of user '{name}'.");
+        }
     }
 }
 
@@ -301,7 +316,7 @@ fn confirm(msg: &str) -> Result<bool> {
     Ok(matches!(answer.trim(), "y" | "Y" | "yes" | "Yes"))
 }
 
-fn validate_name(name: &str) -> Result<()> {
+pub(crate) fn validate_name(name: &str) -> Result<()> {
     if name.is_empty() {
         bail!("username is empty");
     }
@@ -314,7 +329,7 @@ fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_password(password: &str) -> Result<()> {
+pub(crate) fn validate_password(password: &str) -> Result<()> {
     if password.is_empty() {
         bail!("empty password");
     }

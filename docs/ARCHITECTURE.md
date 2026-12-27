@@ -24,7 +24,7 @@ A Cargo workspace with two crates:
 
 | Crate | Role |
 |---|---|
-| **`resocks5-net`** | Reusable proxy networking toolkit. Knows nothing about KTAV, logging, or authentication. Public modules: `connect`, `pool`, `rating`, `rotator`, `types`. |
+| **`resocks5-net`** | Reusable proxy networking toolkit. Knows nothing about KTAV, logging, or authentication. Public modules: `connect`, `pool`, `rating`, `rotator`, `types`, and with the `mcp-jack` feature `mcp_jack` (online management). |
 | **`resocks5`** | The CLI binary. Wires `resocks5-net` together with config parsing, Argon2 auth, logging, and the SOCKS5/HTTP listener. |
 
 The split is deliberate: anybody building a different proxy product can
@@ -471,6 +471,36 @@ an account replaces only the `users` array using its original value tree;
 unsupported edits fail before writing rather than dropping comments or
 unknown fields. Initial creation and generated health snapshots still use
 full-document writes.
+
+## Online management (mcp-jack)
+
+`resocks5_net::mcp_jack` (feature `mcp-jack`) puts a `ToolSet` behind the
+`JackLayer` of the mcp-jack crate: the layer verifies the signature, answers
+the protocol's own `jack.*` tools and signs every answer; the endpoint behind
+it answers `tools/list` and `tools/call` and checks the administrator flag.
+It is not MCP.
+
+Everything a connection is served with lives in one `Routes` value
+(`server/connect/routes.rs`), built from the three config files. The accept
+loop takes the current one per connection, so a reload is a swap: open tunnels
+keep the routes they started with, health moves into the new rotators by group
+name, and the pool forgets addresses that left the lists. A change made through
+a tool is first built into `Routes` and only then written, so a config that
+could not start a server never reaches the disk. A restart ends the accept loop
+and runs `run_server_inner` again in the same process.
+
+The tools and the listener are in `server/bootstrap/mcp_jack/`, the
+`resocks5 mcp-jack` commands in `cli/mcp_jack/`.
+
+## Background server
+
+`resocks5 start` spawns the bare server detached, in the settings directory,
+with `RESOCKS5_BACKGROUND` set so that it serves before any upstream is
+configured. Every server holds `resocks5.run.lock` for its whole life and
+announces itself in `resocks5.run`; `stop` writes `resocks5.stop` with the
+pid, which the server polls (`cli/service/`). Files instead of signals or a
+socket, so Windows and Unix behave alike. `restart` builds `Routes` from the
+configs first and only then stops the running server.
 
 ## Testing strategy
 

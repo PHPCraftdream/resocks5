@@ -32,6 +32,7 @@ pub(crate) enum UserEdit {
     Hash(usize),
     Enabled(usize),
     Direct(usize),
+    AllowedClients(usize),
 }
 
 impl UserEdit {
@@ -58,6 +59,16 @@ impl UserEdit {
                 &format!("users.{i}.direct"),
                 &Value::Bool(updated.users[i].direct),
             ),
+            Self::AllowedClients(i) => {
+                let path = format!("users.{i}.allowed_clients");
+                match &updated.users[i].allowed_clients {
+                    Some(rule) => upsert(source, &path, &Value::String(rule.as_str().into())),
+                    None => match remove_value(source, &path) {
+                        Err(EditError::NotFound) => Ok(source.to_owned()),
+                        result => result,
+                    },
+                }
+            }
         };
         // Editor diagnostics may include source text. Never log credentials.
         let text = edit.map_err(|_| {

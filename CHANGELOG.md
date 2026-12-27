@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-27
+
+### Added
+
+- Installers: `--dir`, `--version`, `--base-url`, `--from-dir`, `--quiet`,
+  `--uninstall`, `--help` (PowerShell: `-InstallDir`, `-Version`, `-BaseUrl`,
+  `-FromDir`, `-Proxy`, `-AddToPath`, `-Quiet`, `-Uninstall`, `-Help`),
+  `RESOCKS5_*` environment variables, license texts under `share/resocks5`.
+- Windows ARM64 release archive; the installers of each tag are release
+  assets.
+- `resocks5 start`, `stop`, `restart`, `status`: the server in the background,
+  from any directory, on Linux, macOS and Windows. Settings come from `--dir`,
+  `RESOCKS5_HOME`, the current directory or a personal directory; `restart`
+  checks the configs before stopping the running server.
+- Online management over [mcp-jack](https://crates.io/crates/mcp-jack) (a
+  signed protocol, not MCP), off by default. New `mcp_jack:` section of the
+  main config and `resocks5 mcp-jack` commands: `init`, `creds`, `invite`,
+  `admin`, `status`, `reload`, `restart`, `shutdown`, `logs`, `upstream`,
+  `account`, `config`, `tools`, `call`. Administrator keys get full control of
+  a running server; reader keys see its status and upstreams.
+- Configs, upstream lists and accounts can be applied to a running server
+  without dropping tunnels, and the server can restart itself in process.
+- `resocks5-net`: feature `mcp-jack` with the `mcp_jack` module
+  (`ManagementServer`, `ServerDir` with key management, `ToolSet`,
+  `upstream_tools`, `lifecycle_tools`); feature `mcp-jack-client` adds
+  `ManagementClient`.
+
 ### Changed
 
 - `resocks5` now uses `ktav` 0.9.0 to edit account fields and remove users
@@ -1261,7 +1288,8 @@ reusable networking toolkit) and `resocks5` (the CLI proxy server).
 - Direct-bypass users are documented as leaking the server's IP and DNS;
   opt-in only, never anonymous.
 
-[Unreleased]: https://github.com/PHPCraftdream/resocks5/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/PHPCraftdream/resocks5/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/PHPCraftdream/resocks5/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/PHPCraftdream/resocks5/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/PHPCraftdream/resocks5/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/PHPCraftdream/resocks5/compare/v0.4.1...v0.5.0

@@ -7,12 +7,14 @@
 
 pub mod app;
 pub mod command;
+pub mod mcp_jack;
 pub mod print_config_docs;
-pub mod run_user_command;
-pub mod user_action;
+pub mod service;
+pub mod users;
 
 pub use app::Cli;
 pub use command::Command;
+pub use mcp_jack::run_mcp_jack;
 pub use print_config_docs::print_config_docs;
-pub use run_user_command::run_user_command;
-pub use user_action::UserAction;
+pub use users::run_user_command::run_user_command;
+pub use users::user_action::UserAction;

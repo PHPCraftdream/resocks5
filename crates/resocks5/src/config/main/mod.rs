@@ -7,7 +7,7 @@ mod upstream_auth_config;
 
 pub use auth_config::AuthConfig;
 pub use file_log_config::FileLogConfig;
-pub use main_config::MainConfig;
+pub use main_config::{MainConfig, McpJackConfig};
 pub use network_config::NetworkConfig;
 pub use tls_fragment_config::TlsFragmentConfig;
 pub use upstream_auth_config::UpstreamAuthConfig;

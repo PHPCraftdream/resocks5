@@ -1,5 +1,5 @@
 pub(crate) mod bootstrap;
-mod connect;
+pub(crate) mod connect;
 mod handle;
 pub(crate) mod health;
 mod run_server;
@@ -11,7 +11,7 @@ pub use connect::print_cfg::print_cfg;
 pub(crate) use handle::handle_client;
 pub use handle::handle_client::handle_client;
 pub use handle::handle_socks5_client::handle_socks5_client;
-pub use run_server::run_server;
+pub(crate) use run_server::run_server;
 pub(crate) use tunnel::forward_tunnel::forward_tunnel;
 pub(crate) use tunnel::recovery;
 pub(crate) use tunnel::tunnel_log::TunnelLabel;
