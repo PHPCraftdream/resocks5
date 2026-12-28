@@ -92,6 +92,11 @@ if [ "$uninstall" -eq 1 ]; then
     removed=0
     destination="$install_dir/resocks5"
     if [ -f "$destination" ]; then
+        # Автозапуск именно этого бинарника уходит вместе с ним.
+        if [ -x "$destination" ]; then
+            note=$("$destination" autostart off --own 2>/dev/null) || note=
+            [ -z "$note" ] || say "$note"
+        fi
         rm -f -- "$destination"
         say "Удалено: $destination"
         removed=1

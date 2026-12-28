@@ -227,6 +227,11 @@ expect net_test_args=-- mcp_jack::
 expect run_test=true
 expect test_filter=-- cli:: server::
 
+# packaging -> the installer and package jobs
+files .github/packaging/nfpm.yaml
+case linux-packages
+expect run_installers=true
+
 # app integration tests run when they change
 files crates/resocks5/tests/mcp_jack_e2e.rs
 case app-integration
@@ -438,7 +443,7 @@ if [ "$full" = false ]; then
       .github/workflows/release.yml)
         release_wf=true
         ;;
-      .github/scripts/install.sh | .github/scripts/install.ps1 | .github/scripts/test_installers.py)
+      .github/scripts/install.sh | .github/scripts/install.ps1 | .github/scripts/test_installers.py | .github/packaging/*)
         installers=true
         ;;
     esac

@@ -6,6 +6,24 @@ use crate::cli::mcp_jack::McpJack;
 use crate::cli::UserAction;
 
 #[derive(Debug, Subcommand)]
+pub enum AutostartAction {
+    /// Включить. Сервер сейчас не запускается.
+    On {
+        /// Каталог настроек.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Выключить. Запущенный сервер продолжает работать.
+    Off {
+        /// Только если запись запускает именно этот бинарник (для деинсталляции).
+        #[arg(long)]
+        own: bool,
+    },
+    /// Включён ли автозапуск. Код 3, если нет.
+    Status,
+}
+
+#[derive(Debug, Subcommand)]
 pub enum Command {
     /// Запустить сервер в фоне.
     ///
@@ -45,6 +63,15 @@ pub enum Command {
         /// Каталог настроек.
         #[arg(long)]
         dir: Option<PathBuf>,
+    },
+    /// Запускать сервер вместе с системой: on/off/status.
+    ///
+    /// Права администратора не нужны. Linux — пользовательский юнит systemd,
+    /// macOS — LaunchAgent, Windows — запись Run в реестре пользователя.
+    /// Система выполняет `resocks5 start --dir <каталог настроек>`.
+    Autostart {
+        #[command(subcommand)]
+        action: AutostartAction,
     },
     /// Аккаунты: add/add-init/list/set-password/remove/enable/disable/direct/pool.
     ///

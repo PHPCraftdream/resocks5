@@ -56,6 +56,7 @@ installed GitHub latest release may be older than `main`. Binary version:
 | `resocks5 stop [--dir DIR] [--now]` | Stop it; open tunnels get up to 30 s, `--now` cuts them. |
 | `resocks5 restart [--dir DIR] [--now]` | Check the configs, stop, start; a stopped server is started. |
 | `resocks5 status [--dir DIR]` | Pid, version, listener, uptime; exit code 3 when stopped. |
+| `resocks5 autostart on [--dir DIR]` / `off [--own]` / `status` | Start the server with the system (see below). |
 | `resocks5 -h` | Short help. |
 | `resocks5 --help` | Commands and the full embedded reference. |
 | `resocks5 --version` | Binary version; the short form is `-V`. |
@@ -89,8 +90,26 @@ run to `resocks5.out.log.old`). `resocks5.run`, `resocks5.run.lock` and
 `resocks5.stop` there are how `stop` and `status` find it; a server started in
 the foreground is seen the same way. `restart` puts a newly installed binary
 into use; `resocks5 mcp-jack restart` (section 8) restarts the running one in
-place. Starting at boot is not set up by these commands: use the service
-manager of the system.
+place.
+
+### Starting with the system
+
+`resocks5 autostart on [--dir DIR]` makes the system run
+`resocks5 start --dir <settings directory>` for the current user; no
+administrator rights are needed. The directory is chosen as for `start` and
+stored in the entry. The command does not start the server now.
+
+| System | Entry | When it starts |
+|--------|-------|----------------|
+| Linux | systemd user unit `~/.config/systemd/user/resocks5.service` | At boot when lingering could be enabled, else at your login; the command says which. Without systemd it refuses and shows the `crontab` line. |
+| macOS | LaunchAgent `~/Library/LaunchAgents/io.github.phpcraftdream.resocks5.plist` | At your login. |
+| Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `resocks5` | At your logon; a console window shows for a moment. The command line is limited to 260 characters. |
+
+`resocks5 autostart status` prints the entry (exit code 3 when off, also when
+it was switched off in the system's own settings). `resocks5 autostart off`
+removes it and leaves a running server alone; with `--own` only an entry that
+runs this very binary is removed, which is what the installers do on
+uninstall. After moving the binary run `autostart on` again.
 
 After a first `resocks5 start`, `users` and `mcp-jack` run from a directory
 without configs act on the personal directory too.

@@ -207,6 +207,15 @@ function Remove-Installed {
     }
     $destination = Join-Path $InstallDir 'resocks5.exe'
     if (Test-Path -LiteralPath $destination -PathType Leaf) {
+        # Автозапуск именно этого бинарника уходит вместе с ним.
+        try {
+            $note = & $destination autostart off --own 2>$null
+            if ($LASTEXITCODE -eq 0 -and $note) { Write-Info ($note -join [Environment]::NewLine) }
+        }
+        catch {
+            # Старая версия без autostart или повреждённый файл: удаляем как есть.
+            Write-Verbose "autostart: $_"
+        }
         try {
             [IO.File]::Delete($destination)
             Write-Info "Удалено: $destination"

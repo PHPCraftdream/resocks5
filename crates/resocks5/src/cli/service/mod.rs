@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
+pub mod autostart;
 pub mod home;
 pub mod instance;
 pub mod spawn;

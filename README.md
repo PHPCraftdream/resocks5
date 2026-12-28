@@ -176,6 +176,17 @@ published starting with 0.4.0; 0.3.0 and earlier had only the glibc x86_64
 archive (the installer picks the matching release archive by itself; an old
 release is not supported on musl/Alpine).
 
+Releases after 0.6.0 also carry `.deb` and `.rpm` packages of the static
+build for x86_64 and arm64; they put `resocks5` into `/usr/bin`:
+
+```sh
+curl -fLO https://github.com/PHPCraftdream/resocks5/releases/latest/download/resocks5-x86_64.deb
+sudo dpkg -i resocks5-x86_64.deb      # or: sudo rpm -i --nosignature resocks5-x86_64.rpm
+```
+
+The `.rpm` is not signed: check it against `sha256sums.txt`. Run
+`resocks5 autostart off` before removing a package, if you turned it on.
+
 A release without a Windows ARM64 archive gets the x86_64 build there (it
 runs under Windows 11 emulation). Other platforms are not published: the
 installer fails with an error and does not try to build the project.
@@ -249,7 +260,7 @@ Every release also carries the `install.sh` and `install.ps1` of its tag
 | — | `-Proxy URL` | HTTP proxy for the download (`install.sh` honors `HTTPS_PROXY`). |
 | — | `-AddToPath` | Add the directory to the user `Path`. |
 | `--quiet` | `-Quiet` | Print errors only. |
-| `--uninstall` | `-Uninstall` | Remove the installed files; configs and `mcp-jack/` stay. |
+| `--uninstall` | `-Uninstall` | Remove the installed files and the autostart entry of that binary; configs and `mcp-jack/` stay. |
 | `--help` | `-Help` | Options. |
 
 The license texts of the archive go to `share/resocks5` next to the install
@@ -279,14 +290,19 @@ resocks5 start      # in the background
 resocks5 status     # pid, version, address; exit code 3 when stopped
 resocks5 restart    # checks the configs first; picks up an upgrade
 resocks5 stop       # --now cuts open tunnels instead of waiting up to 30 s
+resocks5 autostart on   # start with the system; also off, status
 ```
 
 The settings live in `--dir`, `RESOCKS5_HOME`, the current directory if it has
 resocks5 configs, or your personal directory (`~/.config/resocks5`,
 `%APPDATA%\resocks5`, `~/Library/Application Support/resocks5`). A fresh
 `start` creates them there and listens on `127.0.0.1:20082`; add upstreams to
-`resocks5.proxy_list.ktav` and `resocks5 restart`. Autostart at boot is left to
-the service manager of your system.
+`resocks5.proxy_list.ktav` and `resocks5 restart`.
+
+`resocks5 autostart on` needs no administrator rights: a systemd user unit on
+Linux (at boot, when lingering can be enabled), a LaunchAgent on macOS and a
+`Run` entry of the registry on Windows (both at login). It runs
+`resocks5 start` for the same settings directory.
 
 ### Where the settings come from after installing
 

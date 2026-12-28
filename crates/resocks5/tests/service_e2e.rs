@@ -112,6 +112,95 @@ impl Drop for Foreground {
     }
 }
 
+/// Removes the autostart entry even when the test fails.
+struct Autostart<'a>(&'a Sandbox);
+
+impl Drop for Autostart<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.command(&["autostart", "off"]).output();
+    }
+}
+
+/// Runs the registered command line as Windows does at logon.
+#[cfg(windows)]
+fn by_the_system(sandbox: &Sandbox, status: &str) {
+    use std::os::windows::process::CommandExt;
+
+    let line = status
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("command:"))
+        .unwrap()
+        .trim();
+    // No pipes, as at logon: a server holding one would hang the test.
+    let done = Command::new("cmd")
+        .raw_arg(format!("/d /s /c \"{line}\""))
+        .current_dir(&sandbox.elsewhere)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(done.success(), "{line}: {done}");
+    sandbox.pid();
+    sandbox.ok(&["stop"]);
+    sandbox.stopped();
+}
+
+/// Lets the user's systemd start and stop the unit, as it does at boot.
+#[cfg(target_os = "linux")]
+fn by_the_system(sandbox: &Sandbox, _status: &str) {
+    let uid = Command::new("id").arg("-u").output().unwrap();
+    let runtime = format!("/run/user/{}", String::from_utf8_lossy(&uid.stdout).trim());
+    let systemctl = |args: &[&str]| {
+        Command::new("systemctl")
+            .arg("--user")
+            .args(args)
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .output()
+            .unwrap()
+    };
+    // `autostart on` asks for lingering; a runner may want root for it.
+    let _ = Command::new("sh")
+        .args(["-c", "sudo -n loginctl enable-linger \"$(id -un)\""])
+        .output();
+    // The user manager comes up shortly.
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let done = systemctl(&["daemon-reload"]);
+        if done.status.success() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no user systemd: {}",
+            text(&done)
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let done = systemctl(&["start", "resocks5.service"]);
+    let journal = systemctl(&["status", "resocks5.service"]);
+    assert!(done.status.success(), "{}{}", text(&done), text(&journal));
+    sandbox.pid();
+    let done = systemctl(&["stop", "resocks5.service"]);
+    assert!(done.status.success(), "{}", text(&done));
+    sandbox.stopped();
+}
+
+/// launchd of a runner has no login session; the property list is checked.
+#[cfg(target_os = "macos")]
+fn by_the_system(_sandbox: &Sandbox, status: &str) {
+    let entry = status
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("entry:"))
+        .unwrap()
+        .trim();
+    let done = Command::new("plutil")
+        .args(["-lint", entry])
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", text(&done));
+}
+
 mod cli {
     use super::*;
 
@@ -216,6 +305,34 @@ mod cli {
             std::thread::sleep(Duration::from_millis(100));
         };
         assert!(status.success(), "a requested stop is a clean exit");
+    }
+
+    /// Writes the real per-user entry of this machine, so it runs only on a
+    /// throwaway GitHub runner.
+    #[test]
+    fn autostart_is_registered_and_the_system_can_start_the_server() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() {
+            return;
+        }
+        let sandbox = Sandbox::new("autostart");
+        sandbox.configure();
+        let dir = sandbox.home.to_str().unwrap().to_owned();
+        sandbox.ok(&["autostart", "off"]);
+        let off = sandbox.run(&["autostart", "status"]);
+        assert_eq!(off.status.code(), Some(3), "{}", text(&off));
+
+        let _registered = Autostart(&sandbox);
+        sandbox.ok(&["autostart", "on", "--dir", &dir]);
+        let status = sandbox.ok(&["autostart", "status"]);
+        assert!(status.contains("autostart: on"), "{status}");
+        assert!(status.contains(&dir), "{status}");
+
+        by_the_system(&sandbox, &status);
+
+        // Ours, so the uninstaller's form removes it.
+        sandbox.ok(&["autostart", "off", "--own"]);
+        let off = sandbox.run(&["autostart", "status"]);
+        assert_eq!(off.status.code(), Some(3), "{}", text(&off));
     }
 
     #[test]

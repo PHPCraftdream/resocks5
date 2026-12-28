@@ -13,7 +13,7 @@ pub mod service;
 pub mod users;
 
 pub use app::Cli;
-pub use command::Command;
+pub use command::{AutostartAction, Command};
 pub use mcp_jack::run_mcp_jack;
 pub use print_config_docs::print_config_docs;
 pub use users::run_user_command::run_user_command;

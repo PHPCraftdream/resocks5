@@ -1,0 +1,27 @@
+# .deb and .rpm of the Linux release, built by nfpm through build.sh. VERSION
+# and ARCH (amd64 or arm64) come from the environment; the files are read from
+# pkgroot/ of the working directory, as nfpm does not expand variables in paths.
+name: resocks5
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: net
+priority: optional
+maintainer: PHPCraftdream
+description: |
+  SOCKS5 and HTTP CONNECT proxy on one port, with upstream rotation.
+  `resocks5 start` runs it in the background for the current user and
+  `resocks5 autostart on` starts it with the system.
+homepage: https://github.com/PHPCraftdream/resocks5
+license: MIT OR Apache-2.0
+contents:
+  - src: pkgroot/resocks5
+    dst: /usr/bin/resocks5
+    file_info:
+      mode: 0755
+  - src: pkgroot/LICENSE-MIT
+    dst: /usr/share/doc/resocks5/LICENSE-MIT
+  - src: pkgroot/LICENSE-APACHE
+    dst: /usr/share/doc/resocks5/LICENSE-APACHE
+  - src: pkgroot/THIRD-PARTY-LICENSES.txt
+    dst: /usr/share/doc/resocks5/THIRD-PARTY-LICENSES.txt

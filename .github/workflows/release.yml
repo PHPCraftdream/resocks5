@@ -150,8 +150,39 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  release:
+  # The .deb and .rpm of the two static Linux archives. A job of its own, so
+  # that the packaging tool never runs with a token that can write.
+  packages:
     needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: resocks5-*-unknown-linux-musl.tar.gz
+          path: archives
+          merge-multiple: true
+      - name: Build the packages
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.45.0
+          for machine in x86_64 aarch64; do
+            mkdir -p "unpacked/$machine"
+            tar -xzf "archives/resocks5-$machine-unknown-linux-musl.tar.gz" -C "unpacked/$machine"
+            NFPM="$(go env GOPATH)/bin/nfpm" sh .github/packaging/build.sh \
+              "$machine" "${GITHUB_REF_NAME#v}" "unpacked/$machine" linux-packages
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: linux-packages/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [build, packages]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # The only job that writes: creating the GitHub Release.
@@ -170,13 +201,15 @@ jobs:
         run: cp .github/scripts/install.sh .github/scripts/install.ps1 assets/
       - name: Generate checksums
         working-directory: assets
-        run: sha256sum *.tar.gz *.zip install.sh install.ps1 > sha256sums.txt
+        run: sha256sum *.tar.gz *.zip *.deb *.rpm install.sh install.ps1 > sha256sums.txt
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             assets/*.tar.gz
             assets/*.zip
+            assets/*.deb
+            assets/*.rpm
             assets/install.sh
             assets/install.ps1
             assets/sha256sums.txt

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `resocks5 autostart on|off|status`: the server starts with the system for the
+  current user, without administrator rights (systemd user unit on Linux,
+  LaunchAgent on macOS, `Run` registry value on Windows). The installers'
+  `--uninstall` removes the entry of the binary they remove.
+- `.deb` and `.rpm` packages of the static Linux builds (x86_64, arm64) among
+  the release assets.
+
 ## [0.6.0] - 2026-12-27
 
 ### Added
