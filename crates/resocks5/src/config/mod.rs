@@ -27,6 +27,7 @@ pub(crate) use allowed_clients::compile_allowed_clients;
 pub(crate) use allowed_clients::AllowedClients;
 pub use configs::Configs;
 pub use load_or_init::load_or_init;
+pub(crate) use load_or_init::load_or_init_main_at;
 pub use main::AuthConfig;
 pub use main::FileLogConfig;
 pub use main::MainConfig;

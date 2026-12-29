@@ -291,11 +291,13 @@ mod cli {
     }
 }
 
-/// Registers the key pair of RFC 8032, test 1, by its public half and returns
-/// the client config its owner puts together from the answer.
+/// The key pair of RFC 8032, test 1.
+const SEED: &str = "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A";
+const PUBLIC: &str = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
+
+/// Registers the key by its public half and returns the client config its owner
+/// puts together from the answer.
 fn imported_config(dir: &Workdir) -> String {
-    const SEED: &str = "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A";
-    const PUBLIC: &str = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
     let import = |name: &'static str, key: &'static str| {
         ["mcp-jack", "creds", "import", name, "--public-key", key]
     };
@@ -304,7 +306,10 @@ fn imported_config(dir: &Workdir) -> String {
     dir.refused(&import("phone", PUBLIC));
     dir.refused(&import("again", PUBLIC));
     dir.refused(&import("short", "AAAA"));
+    owner_config(dir, &answer)
+}
 
+fn owner_config(dir: &Workdir, answer: &Value) -> String {
     let keys = dir.file("phone");
     fs::create_dir_all(&keys).unwrap();
     let seed = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -372,6 +377,61 @@ fn reader_config(dir: &Workdir) -> String {
 
 mod server {
     use super::*;
+
+    /// From an empty directory to a managed server with one command.
+    #[test]
+    fn one_command_turns_the_management_on() {
+        let dir = Workdir::new("enable");
+        let url = format!("http://127.0.0.1:{}/mcp-jack", free_port());
+        let import = |name: &str, key: &str| {
+            [
+                "mcp-jack",
+                "creds",
+                "import",
+                name,
+                "--public-key",
+                key,
+                "--admin",
+                "--enable",
+                "--url",
+                &url,
+            ]
+            .map(str::to_owned)
+        };
+        let run = |args: [String; 10]| dir.run(&args.each_ref().map(String::as_str));
+
+        // A refused key changes no setting.
+        assert!(!run(import("phone", "AAAA")).status.success());
+        let config = || fs::read_to_string(dir.file("resocks5.main.ktav")).unwrap();
+        assert!(config().contains("enabled: false\n    listen: 127.0.0.1:20083"));
+
+        let done = run(import("phone", PUBLIC));
+        assert!(done.status.success(), "{}", text(&done));
+        let answer: Value = serde_json::from_slice(&done.stdout).unwrap();
+        assert_eq!(answer["url"], url);
+        assert_eq!(answer["encryption"], "required");
+        let enabled = config();
+        assert!(enabled.contains("## Online management over mcp-jack"));
+
+        // The proxy port of the default config may be taken on this machine.
+        let proxy = format!("port: {}", free_port());
+        fs::write(
+            dir.file("resocks5.main.ktav"),
+            enabled.replacen("port: 20082", &proxy, 1),
+        )
+        .unwrap();
+        // In the foreground a server without upstreams does not start.
+        fs::write(
+            dir.file("resocks5.proxy_list.ktav"),
+            format!("socks5_v4: [\n    127.0.0.1:{}\n]\n", silent_upstream()),
+        )
+        .unwrap();
+        let phone = owner_config(&dir, &answer);
+        let server = Server::start(&dir);
+        dir.ok(&["mcp-jack", "account", "list", "--client", &phone]);
+        dir.ok(&["mcp-jack", "shutdown", "--client", &phone]);
+        server.wait_exit();
+    }
 
     #[test]
     fn a_running_server_is_fully_managed() {

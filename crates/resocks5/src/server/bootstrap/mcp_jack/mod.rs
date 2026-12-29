@@ -25,6 +25,8 @@ mod accounts;
 mod edit;
 mod tools;
 
+pub(crate) use edit::set_value;
+
 #[cfg(test)]
 mod tests;
 

@@ -7,14 +7,15 @@ use anyhow::{anyhow, bail, Context, Result};
 use resocks5_net::mcp_jack::{NewClient, ServerDir, ServerError};
 use serde_json::json;
 
-use super::CredsAction;
+use super::{enable, CredsAction};
+use crate::cli::service::home::settings_dir;
 use crate::config::users_file::create_private;
 use crate::config::{MainConfig, McpJackConfig};
 
 /// The `mcp_jack:` section of the config in this directory, or the defaults.
 /// Reading only: these commands never create config files.
 fn settings() -> Result<McpJackConfig> {
-    let path = &crate::cli::service::home::settings_dir()?.join(crate::config::MAIN_PATH);
+    let path = &settings_dir()?.join(crate::config::MAIN_PATH);
     if !path.exists() {
         return Ok(McpJackConfig::default());
     }
@@ -26,7 +27,7 @@ fn settings() -> Result<McpJackConfig> {
 pub(super) fn server_dir(dir: Option<PathBuf>) -> Result<ServerDir> {
     let dir = match dir {
         Some(dir) => dir,
-        None => crate::cli::service::home::settings_dir()?.join(settings()?.dir),
+        None => settings_dir()?.join(settings()?.dir),
     };
     Ok(ServerDir::new(dir).with_private_writer(create_private))
 }
@@ -63,9 +64,14 @@ fn client(name: &str, admin: bool, out: &Path, url: Option<&str>) -> Result<NewC
     Ok(client)
 }
 
-pub(super) fn init(dir: &ServerDir, url: Option<&str>) -> Result<()> {
+/// Creates the server key, the registry and the administrator's client config.
+fn create(dir: &ServerDir, url: Option<&str>) -> Result<PathBuf> {
     let admin = client("admin", true, &bundle_dir(dir, "admin"), url)?;
-    let config = dir.init_admin(&admin).map_err(explain)?;
+    dir.init_admin(&admin).map_err(explain)
+}
+
+pub(super) fn init(dir: &ServerDir, url: Option<&str>) -> Result<()> {
+    let config = create(dir, url)?;
     let (public_key, kid) = dir.server_public_key().map_err(explain)?;
     println!("Server key: {public_key} (kid {kid})");
     println!("Administrator client config: {}", config.display());
@@ -115,8 +121,18 @@ pub(super) fn creds(dir: &ServerDir, action: CredsAction) -> Result<()> {
             public_key,
             admin,
             url,
+            enable,
         } => {
-            let settings = settings()?;
+            let change = enable
+                .then(|| enable::prepare(&settings_dir()?, url.as_deref()))
+                .transpose()?;
+            let settings = match &change {
+                Some(change) => change.settings.clone(),
+                None => settings()?,
+            };
+            if enable && !dir.is_initialized() {
+                create(dir, Some(&default_url(&settings.listen)))?;
+            }
             let encryption = settings.encryption()?;
             let (server_public_key, server_kid) = dir.server_public_key().map_err(explain)?;
             dir.add_key(&name, &public_key, admin).map_err(explain)?;
@@ -135,6 +151,14 @@ pub(super) fn creds(dir: &ServerDir, action: CredsAction) -> Result<()> {
                 "server_kid": server_kid,
                 "audience": settings.audience,
             });
+            // Last: a refused key leaves the config as it was.
+            if let Some(change) = change {
+                change.write()?;
+                eprintln!(
+                    "Management is on at {}. Restart the server.",
+                    settings.listen
+                );
+            }
             println!("{answer}");
         }
         CredsAction::SetAdmin { name, admin } => {

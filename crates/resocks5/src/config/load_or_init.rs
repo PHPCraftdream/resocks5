@@ -136,7 +136,7 @@ fn load_or_init_main() -> Result<MainConfig> {
     load_or_init_main_at(Path::new(""))
 }
 
-fn load_or_init_main_at(dir: &Path) -> Result<MainConfig> {
+pub(crate) fn load_or_init_main_at(dir: &Path) -> Result<MainConfig> {
     let path = dir.join(MAIN_PATH);
     if path.exists() {
         return ktav::from_file(&path).with_context(|| format!("read {}", path.display()));

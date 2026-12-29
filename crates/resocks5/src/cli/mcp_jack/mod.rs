@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Args, Subcommand};
 
+mod enable;
 mod local;
 mod remote;
 
@@ -152,6 +153,11 @@ pub enum CredsAction {
         /// Адрес сервера для клиента (default http://<mcp_jack.listen>/mcp-jack).
         #[arg(long)]
         url: Option<String>,
+        /// Заодно подготовить и включить управление, если оно выключено:
+        /// файлы править не нужно. Порт и доступность извне берутся из --url,
+        /// шифрование включается всегда. После команды перезапустите сервер.
+        #[arg(long)]
+        enable: bool,
     },
     /// Имена, kid и права зарегистрированных ключей.
     List,
