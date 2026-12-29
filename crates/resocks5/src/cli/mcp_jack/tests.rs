@@ -13,6 +13,17 @@ fn parses(args: &[&str]) {
 fn the_commands_parse() {
     parses(&["resocks5", "mcp-jack", "init"]);
     parses(&["resocks5", "mcp-jack", "creds", "add", "bob", "--admin"]);
+    // One key in 64 begins with a dash.
+    parses(&[
+        "resocks5",
+        "mcp-jack",
+        "creds",
+        "import",
+        "phone",
+        "--public-key",
+        "-abc",
+        "--admin",
+    ]);
     parses(&["resocks5", "mcp-jack", "creds", "set-admin", "bob", "false"]);
     parses(&["resocks5", "mcp-jack", "status", "--client", "c.json"]);
     parses(&[
