@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   current user, without administrator rights (systemd user unit on Linux,
   LaunchAgent on macOS, `Run` registry value on Windows). The installers'
   `--uninstall` removes the entry of the binary they remove.
+- `resocks5 mcp-jack creds import <name> --public-key KEY`: registers a key made
+  by its owner, so no private key is copied, and prints the connection data for
+  the client as JSON.
 - `.deb` and `.rpm` packages of the static Linux builds (x86_64, arm64) among
   the release assets.
 

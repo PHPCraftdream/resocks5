@@ -755,6 +755,7 @@ administrator call is written to `audit.jsonl`.
 |---------|--------|
 | `resocks5 mcp-jack creds` | Offline key management; needs a stopped server. |
 | `resocks5 mcp-jack creds add <name> [--admin] [--out DIR] [--url URL]` | New key and client config bundle; the private key is in the bundle. |
+| `resocks5 mcp-jack creds import <name> --public-key KEY [--admin] [--url URL]` | Register a key that its owner made; the private key stays there. Prints the connection data for the client as JSON, without secrets. |
 | `resocks5 mcp-jack creds list` | Names, roles and kids. |
 | `resocks5 mcp-jack creds set-admin <name> <true\|false>` | Change the role. |
 | `resocks5 mcp-jack creds revoke <name>` | Remove the key. |

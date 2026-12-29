@@ -291,6 +291,42 @@ mod cli {
     }
 }
 
+/// Registers the key pair of RFC 8032, test 1, by its public half and returns
+/// the client config its owner puts together from the answer.
+fn imported_config(dir: &Workdir) -> String {
+    const SEED: &str = "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A";
+    const PUBLIC: &str = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
+    let import = |name: &'static str, key: &'static str| {
+        ["mcp-jack", "creds", "import", name, "--public-key", key]
+    };
+    let answer = dir.json(&import("phone", PUBLIC));
+    assert_eq!(answer["user"]["public_key"], PUBLIC);
+    dir.refused(&import("phone", PUBLIC));
+    dir.refused(&import("again", PUBLIC));
+    dir.refused(&import("short", "AAAA"));
+
+    let keys = dir.file("phone");
+    fs::create_dir_all(&keys).unwrap();
+    let seed = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(SEED)
+        .unwrap();
+    fs::write(keys.join("client.seed"), seed).unwrap();
+    let config = json!({
+        "version": 1,
+        "endpoint": answer["url"],
+        "aud": answer["audience"],
+        "server_public_key": answer["server_public_key"],
+        "server_kid": answer["server_kid"],
+        "key_file": keys.join("client.seed"),
+        "key_format": "raw-seed",
+        "call_timeout_ms": 30_000,
+        "encryption": answer["encryption"],
+    });
+    let file = keys.join("client.json");
+    fs::write(&file, config.to_string()).unwrap();
+    file.to_str().unwrap().to_owned()
+}
+
 /// A reader key made online with the protocol's own commands.
 fn reader_config(dir: &Workdir) -> String {
     let keys = dir.file("mcp-jack/clients/viewer");
@@ -345,7 +381,11 @@ mod server {
             upstream,
         } = setup("online");
         let target = echo_target();
+        let phone = imported_config(&dir);
         let server = Server::start(&dir);
+        dir.ok(&["mcp-jack", "status", "--client", &phone]);
+        // Without --admin the key only reads.
+        dir.refused(&["mcp-jack", "account", "list", "--client", &phone]);
 
         let status = dir.json(&["mcp-jack", "status"]);
         assert_eq!(status["groups"][0]["group"], "v4", "{status}");

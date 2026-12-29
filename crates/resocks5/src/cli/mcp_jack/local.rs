@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use resocks5_net::mcp_jack::{NewClient, ServerDir, ServerError};
+use serde_json::json;
 
 use super::CredsAction;
 use crate::config::users_file::create_private;
@@ -108,6 +109,33 @@ pub(super) fn creds(dir: &ServerDir, action: CredsAction) -> Result<()> {
             let config = dir.create_client(&client).map_err(explain)?;
             println!("Added key '{name}'. Client config: {}", config.display());
             println!("It holds the private key: hand the directory over a private channel.");
+        }
+        CredsAction::Import {
+            name,
+            public_key,
+            admin,
+            url,
+        } => {
+            let settings = settings()?;
+            let encryption = settings.encryption()?;
+            let (server_public_key, server_kid) = dir.server_public_key().map_err(explain)?;
+            dir.add_key(&name, &public_key, admin).map_err(explain)?;
+            let kid = dir
+                .keys()
+                .map_err(explain)?
+                .into_iter()
+                .find(|key| key.name == name)
+                .map(|key| key.kid);
+            // The members netivri and tor-socks5 answer, so one client reads all.
+            let answer = json!({
+                "user": { "name": name, "kid": kid, "public_key": public_key, "admin": admin },
+                "url": url.unwrap_or_else(|| default_url(&settings.listen)),
+                "encryption": encryption.as_str(),
+                "server_public_key": server_public_key,
+                "server_kid": server_kid,
+                "audience": settings.audience,
+            });
+            println!("{answer}");
         }
         CredsAction::SetAdmin { name, admin } => {
             let left = dir.set_admin(&name, admin).map_err(explain)?;
