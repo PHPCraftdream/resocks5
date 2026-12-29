@@ -420,6 +420,12 @@ mod server {
             enabled.replacen("port: 20082", &proxy, 1),
         )
         .unwrap();
+        // In the foreground a server without upstreams does not start.
+        fs::write(
+            dir.file("resocks5.proxy_list.ktav"),
+            format!("socks5_v4: [\n    127.0.0.1:{}\n]\n", silent_upstream()),
+        )
+        .unwrap();
         let phone = owner_config(&dir, &answer);
         let server = Server::start(&dir);
         dir.ok(&["mcp-jack", "account", "list", "--client", &phone]);
