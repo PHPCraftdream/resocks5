@@ -80,7 +80,7 @@ fn edit_error(path: &str) -> impl Fn(EditError) -> anyhow::Error + '_ {
 
 /// `text` with `value` at the dotted `path`, adding the setting and missing
 /// sections.
-pub(super) fn set_value(text: &str, path: &str, value: &Value) -> Result<String> {
+pub(crate) fn set_value(text: &str, path: &str, value: &Value) -> Result<String> {
     let encoded = ktav::ser::to_value(value)
         .map_err(|_| anyhow!("this value cannot be written to a config"))?;
     match edit_value(text, path, &encoded) {

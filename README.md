@@ -176,7 +176,7 @@ published starting with 0.4.0; 0.3.0 and earlier had only the glibc x86_64
 archive (the installer picks the matching release archive by itself; an old
 release is not supported on musl/Alpine).
 
-Releases after 0.6.0 also carry `.deb` and `.rpm` packages of the static
+Releases since 0.6.1 also carry `.deb` and `.rpm` packages of the static
 build for x86_64 and arm64; they put `resocks5` into `/usr/bin`:
 
 ```sh
@@ -869,6 +869,10 @@ resocks5 mcp-jack restart
 resocks5 mcp-jack tools                 # everything the server offers
 resocks5 mcp-jack --help
 ```
+
+A client that made its own key, such as the Android app, needs one command and
+no edited config: `resocks5 mcp-jack creds import <name> --admin --enable
+--public-key KEY --url http://<address>:<port>/mcp-jack`, then a restart.
 
 It is off by default and listens on `127.0.0.1:20083`. Setup, credentials and
 every command: [section 8 of the reference](docs/REFERENCE.md#8-online-management-over-mcp-jack).

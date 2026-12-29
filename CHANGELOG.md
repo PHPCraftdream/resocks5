@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-29
+
 ### Added
 
 - `resocks5 autostart on|off|status`: the server starts with the system for the
@@ -15,9 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--uninstall` removes the entry of the binary they remove.
 - `resocks5 mcp-jack creds import <name> --public-key KEY`: registers a key made
   by its owner, so no private key is copied, and prints the connection data for
-  the client as JSON.
+  the client as JSON. With `--enable` the same command turns the management on,
+  so no config has to be edited.
 - `.deb` and `.rpm` packages of the static Linux builds (x86_64, arm64) among
   the release assets.
+
+### Security
+
+- `Cargo.lock`: `curve25519-dalek` 5.1.1 (RUSTSEC-2026-0620).
 
 ## [0.6.0] - 2026-12-27
 
@@ -1304,7 +1311,8 @@ reusable networking toolkit) and `resocks5` (the CLI proxy server).
 - Direct-bypass users are documented as leaking the server's IP and DNS;
   opt-in only, never anonymous.
 
-[Unreleased]: https://github.com/PHPCraftdream/resocks5/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/PHPCraftdream/resocks5/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/PHPCraftdream/resocks5/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/PHPCraftdream/resocks5/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/PHPCraftdream/resocks5/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/PHPCraftdream/resocks5/compare/v0.5.0...v0.5.1
